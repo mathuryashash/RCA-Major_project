@@ -66,3 +66,37 @@ def test_attribution_surfaces_a_memory_hog_that_uses_no_cpu(tmp_path):
     # The CPU-heavy processes must not be evicted to make room for it.
     assert "busy0.exe" in names
     assert len(names) <= 10
+
+
+def test_attribution_sums_instances_of_one_program_and_ranks_io(tmp_path):
+    """Measured on a live CPU burn by 24 same-named workers: each instance was
+    ~2% of the machine, the program ~47%, yet averaging per instance printed
+    it at 1.6% below idle helpers. And a disk burst writing 99 GB with ~0 CPU
+    could never be ranked first because I/O was never a ranking dimension.
+    """
+    from telemetry import store
+    from telemetry.analysis import load_process_attribution
+
+    path = tmp_path / "t.db"
+    conn = store.connect(path)
+    store.init_schema(conn)
+    base = 1_800_000_000
+    for tick in range(3):
+        rows = [{"pid": 100 + i, "create_time": 1.0, "name": "burner.exe", "cpu_pct": 2.0,
+                 "cpu_time_delta_s": 1.0, "rss": 10_000_000, "io_read_delta": 0, "io_write_delta": 0}
+                for i in range(24)]
+        rows.append({"pid": 7, "create_time": 1.0, "name": "helper.exe", "cpu_pct": 5.0,
+                     "cpu_time_delta_s": 1.0, "rss": 5_000_000, "io_read_delta": 0, "io_write_delta": 0})
+        rows.append({"pid": 8, "create_time": 1.0, "name": "writer.exe", "cpu_pct": 0.1,
+                     "cpu_time_delta_s": 0.0, "rss": 5_000_000, "io_read_delta": 0,
+                     "io_write_delta": 30_000_000_000})
+        store.insert_proc_samples(conn, base + tick * 30, rows)
+    conn.commit()
+
+    frame = load_process_attribution(
+        pd.Timestamp(base, unit="s", tz="UTC"), pd.Timestamp(base + 120, unit="s", tz="UTC"), path=path,
+    )
+    burner = frame.loc[frame["name"] == "burner.exe", "avg_cpu_pct"].iloc[0]
+    assert abs(burner - 48.0) < 1e-6, "CPU of one program is the sum of its instances"
+    assert set(frame["name"][:2]) == {"burner.exe", "writer.exe"}
+    assert frame["name"].iloc[-1] == "helper.exe"

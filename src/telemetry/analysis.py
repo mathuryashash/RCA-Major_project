@@ -199,15 +199,23 @@ def load_process_attribution(
     """Aggregate retained process snapshots over an observed incident interval."""
     connection = sqlite3.connect(str(path or config.db_path()))
     try:
+        # CPU is summed across a program's instances within each snapshot and
+        # then averaged over snapshots. Averaging per *instance* reported a
+        # live 24-worker CPU burn -- 47% of the machine -- as python.exe at
+        # 1.6%, below idle helpers, because each worker was ~2% on its own.
+        # Chrome, Edge WebView and multiprocessing pools are all like this.
         frame = pd.read_sql_query(
-            "SELECT name, COUNT(*) AS samples, AVG(cpu_pct) AS avg_cpu_pct, "
-            "MAX(rss) AS max_rss_bytes, SUM(COALESCE(io_read_delta, 0) + COALESCE(io_write_delta, 0)) AS io_bytes "
-            "FROM proc_samples WHERE ts BETWEEN ? AND ? "
+            "SELECT name, SUM(n) AS samples, AVG(cpu) AS avg_cpu_pct, "
+            "MAX(peak_rss) AS max_rss_bytes, SUM(io) AS io_bytes FROM ("
+            "  SELECT name, ts, COUNT(*) AS n, SUM(COALESCE(cpu_pct, 0)) AS cpu, MAX(rss) AS peak_rss, "
+            "  SUM(COALESCE(io_read_delta, 0) + COALESCE(io_write_delta, 0)) AS io "
+            "  FROM proc_samples WHERE ts BETWEEN ? AND ? "
             # System Idle Process is Windows' accounting placeholder for unused
             # CPU, not a consumer. Left in, it tops every CPU ranking and names
             # idleness as the cause of a slowdown.
-            "AND name NOT IN ('System Idle Process') "
-            "GROUP BY name",
+            "  AND name NOT IN ('System Idle Process') "
+            "  GROUP BY name, ts"
+            ") GROUP BY name",
             connection,
             params=(int(start.timestamp()), int(end.timestamp())),
         )
@@ -226,11 +234,18 @@ def load_process_attribution(
     # rows. ProcessSampler already takes the union of the CPU-heaviest and
     # RSS-heaviest processes for the same reason; this is that rule applied
     # one layer later.
-    half = max(1, limit // 2)
+    #
+    # I/O is the third dimension for the same reason memory is the second: a
+    # live disk burst wrote 99 GB from a process at ~2% CPU and modest RSS,
+    # so it could only ever appear by luck.
+    share = max(1, limit // 3)
     ranked = pd.concat([
-        frame.nlargest(half, "avg_cpu_pct"),
-        frame.nlargest(half, "max_rss_bytes"),
-    ]).drop_duplicates(subset="name")
+        frame.nlargest(share, "avg_cpu_pct"),
+        frame.nlargest(share, "max_rss_bytes"),
+        frame.nlargest(share, "io_bytes"),
+        # Refill to `limit` in CPU order so a report still holds as many rows.
+        frame.nlargest(limit, "avg_cpu_pct"),
+    ]).drop_duplicates(subset="name").head(limit)
 
     # Order by whichever dimension the process actually stands out in, not by
     # CPU. Selecting on both and then sorting on one still buries the answer:
@@ -242,9 +257,10 @@ def load_process_attribution(
     prominence = pd.concat([
         ranked["avg_cpu_pct"] / (ranked["avg_cpu_pct"].max() or 1),
         ranked["max_rss_bytes"] / (ranked["max_rss_bytes"].max() or 1),
+        ranked["io_bytes"] / (ranked["io_bytes"].max() or 1),
     ], axis=1).max(axis=1)
     return (ranked.assign(_prominence=prominence)
-                  .sort_values("_prominence", ascending=False)
+                  .sort_values("_prominence", ascending=False, kind="mergesort")
                   .drop(columns="_prominence")
                   .head(limit)
                   .reset_index(drop=True))
