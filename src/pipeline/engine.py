@@ -712,11 +712,18 @@ def run_causal_inference(
     )
 
     causal_graph = results["causal_graph"]
+    results["pairs_pruned_by_topology"] = 0
 
     if use_dynamic_topology:
         dyn_gen = DynamicGraphGenerator()
         refined_graph = dyn_gen.refine_causal_graph(causal_graph)
         results["causal_graph"] = refined_graph
+        # Counted here, where the map acts, rather than inferred later as
+        # "accepted minus surviving": that difference also includes edges
+        # cycle-breaking removed, which are not the map's decision.
+        results["pairs_pruned_by_topology"] = (
+            causal_graph.number_of_edges() - refined_graph.number_of_edges()
+        )
         # pipeline.run() ranked on the unrefined graph. Re-rank on the graph
         # the report actually shows, otherwise an edge the subsystem map
         # forbids still earns causal outflow, PageRank, a downstream effect
@@ -827,15 +834,23 @@ def run_real_rca(
     # stationarity costs up to two more, so a short window silently tests
     # nothing: 16 samples at lag 5 yielded no comparisons whatsoever.
     tested_pairs = len(results.get("granger_results") or {})
+    # granger_results holds only the pairs that were *accepted*; how many
+    # were compared at all is carried separately. Conflating the two made
+    # every negative result read "0 metric pair(s) were tested", and let a
+    # short window whose pairs were compared but rejected be called untested.
+    compared_pairs = results.get("granger_pairs_compared", tested_pairs)
     minimum_for_causality = max_lag * 3 + 2
-    too_short = tested_pairs == 0 and len(incident) < minimum_for_causality
+    too_short = compared_pairs == 0 and len(incident) < minimum_for_causality
     # An edge can also be lost *after* passing every statistical gate, because
     # the subsystem topology forbids that direction. Measured: a disk-fault
     # window accepted net_sent_bps -> cpu_pct_max_core and the map has no
     # network-to-CPU path, so the graph emptied. Reporting that as "nothing
     # survived correction" blames the statistics for a decision the topology
     # made, which is the same overstatement in the opposite direction.
-    pruned_by_topology = max(0, tested_pairs - edges)
+    # Prefer the count taken where the map acted; "tested - edges" also
+    # includes edges cycle-breaking removed. Fallback kept for callers that
+    # supply results without it.
+    pruned_by_topology = results.get("pairs_pruned_by_topology", max(0, tested_pairs - edges))
     if edges:
         support = "supported"
     elif too_short:
@@ -851,6 +866,7 @@ def run_real_rca(
         "attributed_processes": len(process_attribution),
         "correlated_events": len(results.get("event_correlations", []) or []),
         "causal_pairs_tested": tested_pairs,
+        "granger_pairs_compared": compared_pairs,
         "pairs_pruned_by_topology": pruned_by_topology,
         "samples_needed_for_causality": minimum_for_causality,
         "causal_support": support,
@@ -919,7 +935,8 @@ def _evidence_markdown(results: Dict) -> str:
         lines.append("")
         lines.append(
             f"> **No supported causal chain.** "
-            f"{evidence.get('causal_pairs_tested', 0)} metric pair(s) were tested and "
+            f"{evidence.get('granger_pairs_compared', evidence.get('causal_pairs_tested', 0))} "
+            "metric pair(s) were tested and "
             "no edge survived multiple-testing correction and the effect-size floor. "
             "The metrics below are correlated with the incident; no causal claim is "
             "made, and their order reflects timing and severity only."

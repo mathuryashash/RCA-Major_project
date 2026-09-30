@@ -89,6 +89,9 @@ class GrangerAnalyzer:
         """
         candidates: Dict[Tuple[str, str], Dict] = {}
         metrics = [m for m in anomalous_metrics if m in df.columns]
+        # Pairs that actually reached the F-test -- distinct from the pairs
+        # accepted below, so a negative result can say how much was tried.
+        self.pairs_compared = 0
 
         for cause in metrics:
             for effect in metrics:
@@ -124,6 +127,7 @@ class GrangerAnalyzer:
                     # F-test statistic as a bounded, transparent effect proxy.
                     f_stat = float(gc[best_lag][0]["ssr_ftest"][0])
                     effect_size = f_stat / (f_stat + len(aligned))
+                    self.pairs_compared += 1
                     candidates[(cause, effect)] = {
                         "p_value":     best_p,
                         "optimal_lag": best_lag,
@@ -586,6 +590,7 @@ class CausalInferencePipeline:
 
         return {
             "granger_results":    granger_results,
+            "granger_pairs_compared": getattr(self.granger, "pairs_compared", len(granger_results)),
             "causal_graph":       causal_graph,
             "event_correlations": event_correlations,
             "root_causes":        root_causes,

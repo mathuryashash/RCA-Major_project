@@ -181,3 +181,76 @@ def test_root_causes_are_ranked_on_the_topology_refined_graph(monkeypatch):
         assert rc["downstream_effects"] == [], rc
         assert rc["causal_chain"] == [rc["metric"]], rc
         assert rc["scores_breakdown"]["causal_outflow"] == 0.0
+
+
+def test_topology_prune_count_excludes_edges_removed_by_cycle_breaking(monkeypatch):
+    """Regression: the evidence counted every accepted pair missing from the
+    final graph as pruned by the subsystem map (tested - edges), so an edge
+    dropped by cycle-breaking was reported as a topology decision. Here
+    disk -> memory and memory -> disk form a cycle: cycle-breaking removes
+    one (memory -> disk, it appeared later) and the map then removes the other
+    (disk -> memory is not a declared path). Exactly one was the map's doing.
+    """
+    from causal_inference.causal_engine import GrangerAnalyzer
+
+    def info(strength):
+        return {"p_value": 0.001, "optimal_lag": 1, "effect_size": strength, "strength": strength}
+
+    accepted = {
+        ("disk_write_bps", "mem_pct"): info(0.6),
+        ("mem_pct", "disk_write_bps"): info(0.5),
+    }
+    monkeypatch.setattr(GrangerAnalyzer, "run", lambda self, df, metrics: dict(accepted))
+
+    rows = 40
+    timestamps = pd.date_range("2026-08-12 09:00", periods=rows, freq="30s", tz="UTC")
+    scaled = pd.DataFrame({
+        "timestamp": timestamps,
+        "disk_write_bps": np.linspace(0.1, 0.9, rows),
+        "mem_pct": np.linspace(0.2, 0.8, rows),
+    })
+    results = engine.run_causal_inference(
+        scaled,
+        {"disk_write_bps": 1.4, "mem_pct": 1.2},
+        {"disk_write_bps": timestamps[5], "mem_pct": timestamps[8]},
+        ["disk_write_bps", "mem_pct"],
+        max_lag=1,
+    )
+
+    assert results["causal_graph"].number_of_edges() == 0
+    assert results["pairs_pruned_by_topology"] == 1
+
+
+def test_negative_result_reports_how_many_pairs_were_actually_compared():
+    """Regression: the "no supported causal chain" report printed
+    causal_pairs_tested, which holds the *accepted* pairs -- always 0 on that
+    path -- so every negative result claimed "0 metric pair(s) were tested"
+    even after dozens of Granger comparisons. The number of pairs compared
+    must be carried separately and used there.
+    """
+    from causal_inference.causal_engine import CausalInferencePipeline
+
+    rng = np.random.default_rng(7)
+    rows = 60
+    timestamps = pd.date_range("2026-08-12 09:00", periods=rows, freq="30s", tz="UTC")
+    frame = pd.DataFrame(
+        {"cpu_pct": rng.normal(size=rows), "mem_pct": rng.normal(size=rows),
+         "disk_busy_pct": rng.normal(size=rows)},
+        index=timestamps,
+    )
+    metrics = list(frame.columns)
+    results = CausalInferencePipeline(max_lag=2).run(
+        frame, metrics, {m: 1.2 for m in metrics}, {m: timestamps[0] for m in metrics},
+    )
+    assert results["granger_pairs_compared"] == 6          # every ordered pair
+    assert len(results["granger_results"]) <= results["granger_pairs_compared"]
+
+    markdown = engine._evidence_markdown({
+        "evidence": {
+            "window_start": "a", "window_end": "b", "samples_analysed": rows,
+            "causal_pairs_tested": 0, "granger_pairs_compared": 6,
+            "causal_support": "no supported causal chain",
+        },
+        "process_attribution": [],
+    })
+    assert "6 metric pair(s) were tested" in markdown
