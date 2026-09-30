@@ -57,6 +57,42 @@ def test_model_status_reads_age_and_reference_error(tmp_path):
     assert status.reference_error == 0.25
 
 
+def test_model_status_reads_the_artifact_save_model_artifact_writes(tmp_path, monkeypatch):
+    """Regression: model_status used a bare torch.load on the artifact while
+    save_model_artifact writes it through DPAPI (magic-prefixed ciphertext).
+    Every freshly trained model then read as "could not be read", which
+    locked Stage 2, dropped detector-triggered incidents and disabled drift.
+
+    DPAPI is replaced with a reversible stand-in so this runs on any OS and
+    still exercises the magic-prefixed, not-a-pickle on-disk format.
+    """
+    import numpy as np
+    from sklearn.preprocessing import MinMaxScaler
+
+    from models.lstm_autoencoder import AnomalyDetector
+    from telemetry import secure_storage
+
+    magic = secure_storage._MAGIC
+    monkeypatch.setattr(secure_storage, "encrypt_bytes", lambda data, *a, **k: magic + data[::-1])
+    monkeypatch.setattr(
+        secure_storage, "decrypt_bytes",
+        lambda data: data[len(magic):][::-1] if data.startswith(magic) else data,
+    )
+
+    features = ["cpu_pct", "mem_pct"]
+    detector = AnomalyDetector(n_features=len(features), window_size=4)
+    detector.threshold_per_metric = np.array([0.1, 0.2])
+    scaler = MinMaxScaler().fit(np.array([[0.0, 0.0], [1.0, 2.0]]))
+    path = tmp_path / "model.pt"
+    engine.save_model_artifact(detector, scaler, features, path, reference_recon_error=0.125)
+    assert path.read_bytes().startswith(magic), "artifact on disk must be the wrapped form"
+
+    status = engine.model_status(path)
+    assert status.exists is True, status.reason
+    assert status.reference_error == 0.125
+    assert status.age_days == pytest.approx(0.0, abs=0.01)
+
+
 def test_window_between_selects_only_the_requested_range(tmp_path):
     path = _db(tmp_path, rows=120, start_ts=1_800_000_000)
     start = pd.Timestamp(1_800_000_000 + 30 * 10, unit="s", tz="UTC")

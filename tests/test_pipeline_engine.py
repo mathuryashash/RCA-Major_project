@@ -139,3 +139,45 @@ def test_ranking_without_a_surviving_edge_is_not_labelled_critical():
         graph, {"disk_write_bps": 1.0, "net_sent_bps": 0.4}, first_seen,
     )
     assert with_edge[0]["confidence"] != "Correlation only"
+
+
+def test_root_causes_are_ranked_on_the_topology_refined_graph(monkeypatch):
+    """Regression: run_causal_inference ranked candidates on the raw Granger
+    graph and only afterwards swapped in the topology-refined one. An edge the
+    subsystem map forbids was therefore still counted in causal outflow,
+    inflow and PageRank, listed as a downstream effect, and earned a causal
+    confidence band -- while the report, built from the refined graph, said no
+    causal chain survived. Ranking must see the graph the report shows.
+    """
+    from causal_inference.causal_engine import GrangerAnalyzer
+
+    # network -> cpu is not a path in the subsystem map, so this pair must be
+    # pruned. Stubbing the statistics keeps the test exact and fast.
+    accepted = {("net_sent_bps", "cpu_pct"): {
+        "p_value": 0.001, "optimal_lag": 1, "effect_size": 0.6, "strength": 0.6,
+    }}
+    monkeypatch.setattr(GrangerAnalyzer, "run", lambda self, df, metrics: dict(accepted))
+
+    rows = 40
+    timestamps = pd.date_range("2026-08-12 09:00", periods=rows, freq="30s", tz="UTC")
+    scaled = pd.DataFrame({
+        "timestamp": timestamps,
+        "net_sent_bps": np.linspace(0.1, 0.9, rows),
+        "cpu_pct": np.linspace(0.2, 0.8, rows),
+    })
+    scores = {"net_sent_bps": 1.4, "cpu_pct": 1.2}
+    times = {"net_sent_bps": timestamps[5], "cpu_pct": timestamps[8]}
+
+    results = engine.run_causal_inference(
+        scaled, scores, times, ["net_sent_bps", "cpu_pct"], max_lag=1,
+    )
+
+    assert results["causal_graph"].number_of_edges() == 0
+    assert len(results["granger_results"]) == 1       # statistics still reported
+    ranked = results["root_causes"]
+    assert {rc["metric"] for rc in ranked} == {"net_sent_bps", "cpu_pct"}
+    for rc in ranked:
+        assert rc["confidence"] == "Correlation only", rc
+        assert rc["downstream_effects"] == [], rc
+        assert rc["causal_chain"] == [rc["metric"]], rc
+        assert rc["scores_breakdown"]["causal_outflow"] == 0.0

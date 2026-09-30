@@ -97,15 +97,24 @@ def model_status(model_path: str | Path) -> ModelStatus:
     if not path.exists():
         return ModelStatus(exists=False, reason="No model has been trained yet.")
     try:
+        import io
+
         import torch
 
+        from telemetry.secure_storage import load_encrypted
+
+        # save_model_artifact writes DPAPI ciphertext, so the bytes must go
+        # through load_encrypted (which passes legacy plaintext through) just
+        # as load_model_artifact does. A bare torch.load on the path read every
+        # freshly trained model as unreadable, locking Stage 2.
+        #
         # weights_only=True restricts the unpickler to plain data and tensors.
         # torch 2.6+ already defaults to this, so it changes nothing today --
         # it is stated explicitly so that running against an older torch
         # cannot silently turn "load a model file" back into "execute whatever
         # is in it". Verified: the real artifact holds only OrderedDict, list,
         # str, int and float, so nothing needs the permissive loader.
-        artifact = torch.load(path, map_location="cpu", weights_only=True)
+        artifact = torch.load(io.BytesIO(load_encrypted(path)), map_location="cpu", weights_only=True)
     except Exception as exc:  # noqa: BLE001 - a corrupt artifact must not crash the UI
         return ModelStatus(exists=False, reason=f"Model artifact could not be read: {exc}")
     if not isinstance(artifact, dict) or "feature_columns" not in artifact:
@@ -708,6 +717,14 @@ def run_causal_inference(
         dyn_gen = DynamicGraphGenerator()
         refined_graph = dyn_gen.refine_causal_graph(causal_graph)
         results["causal_graph"] = refined_graph
+        # pipeline.run() ranked on the unrefined graph. Re-rank on the graph
+        # the report actually shows, otherwise an edge the subsystem map
+        # forbids still earns causal outflow, PageRank, a downstream effect
+        # and a causal confidence band after being removed.
+        results["root_causes"] = pipeline.ranker.rank(
+            refined_graph, anomaly_scores, anomaly_times,
+            results.get("event_correlations") or [],
+        )
 
     return results
 
