@@ -13,6 +13,44 @@ from telemetry import config, schedule, store, updates
 from telemetry.analysis import MODELLED_COLUMNS, store_summary
 from telemetry.collector import request_stop
 
+from PySide6.QtCore import QThread, Signal
+
+
+class UpdateWorker(QThread):
+    """Downloads, verifies and stages a release off the UI thread."""
+
+    progress = Signal(int, int)
+    stage = Signal(str)
+    ready = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, tag: str, version: str, parent=None):
+        super().__init__(parent)
+        self.tag, self.version = tag, version
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        from telemetry import updater
+
+        try:
+            zip_path = updater.download(
+                self.tag, self.version,
+                progress=lambda done, total: self.progress.emit(done, total),
+                cancelled=lambda: self._cancel)
+            self.stage.emit("Verified. Unpacking the new version …")
+            staged = updater.stage(zip_path, self.tag)
+            root = updater.install_root()
+            if root is None:
+                raise updater.UpdateError("This copy can't update itself.")
+            self.ready.emit(updater.Prepared(tag=self.tag, staged_root=staged, install_root=root))
+        except updater.UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 - reported, never crashes the app
+            self.failed.emit(f"The update failed ({exc}). Nothing was changed.")
+
 #: column -> (group, human label, unit). Order here is the display order.
 CHANNELS = [
     ("cpu_pct", "CPU", "Utilisation", "%"),
@@ -202,12 +240,31 @@ class DataView(QWidget):
         self.update_button = QPushButton("Check for updates")
         self.update_button.setAccessibleName("Check online for a newer release")
         self.update_button.clicked.connect(self._check_for_update)
+        # Shown only after a check finds a newer release.
+        self.install_update_button = QPushButton("Update to latest version")
+        self.install_update_button.setObjectName("primaryButton")
+        self.install_update_button.setAccessibleName("Download, verify and install the newer release")
+        self.install_update_button.clicked.connect(self._install_update)
+        self.install_update_button.setVisible(False)
+        self._latest_tag: str | None = None
+        # Update results get their own line: the collection status beside the
+        # buttons is rewritten every 30 s, which wiped the download link before
+        # anyone could use it. Links open in the browser and the text can be
+        # selected and copied.
+        self.update_state = QLabel("")
+        self.update_state.setWordWrap(True)
+        self.update_state.setTextFormat(Qt.RichText)
+        self.update_state.setOpenExternalLinks(True)
+        self.update_state.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.update_state.setVisible(False)
         controls.addWidget(self.pause_button)
         controls.addWidget(self.restart_button)
         controls.addWidget(self.refresh_button)
         controls.addWidget(self.update_button)
+        controls.addWidget(self.install_update_button)
         controls.addWidget(self.collection_state, stretch=1)
         layout.addLayout(controls)
+        layout.addWidget(self.update_state)
 
         # Raw store box and full channel table are advanced-only; the status
         # card and controls stay visible in both modes since they are what
@@ -227,6 +284,94 @@ class DataView(QWidget):
         self.store_box.setVisible(enabled)
         self.channel_box.setVisible(enabled)
 
+    def _set_update_text(self, text: str):
+        """Status line for update results: plain text is escaped, links stay clickable."""
+        import html
+        import re
+
+        if "<a href" in text or "<b>" in text:
+            body = text
+        else:
+            body = html.escape(text)
+            body = re.sub(r"(https://[^\s<]+)", r'<a href="\1">\1</a>', body)
+        self.update_state.setText(body)
+        self.update_state.setVisible(bool(text))
+
+    def _install_update(self):
+        """Download, verify and install the release the last check found."""
+        from version import __version__
+        from telemetry import updater
+
+        tag = self._latest_tag
+        if not tag:
+            return
+        if not updater.can_self_update():
+            self._set_update_text(
+                f"This copy can't update itself (it isn't an installed build). "
+                f"Download {tag} from {updates.RELEASES_PAGE}")
+            return
+
+        answer = QMessageBox.question(
+            self, f"Update to {tag}",
+            f"Download LocalRCA {tag} (about 270 MB) from GitHub and install it?\n\n"
+            "The download is checked against its published SHA-256 before "
+            "anything is replaced. LocalRCA will close, update itself and "
+            "reopen. Your collected data, trained model and settings are kept.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        from PySide6.QtWidgets import QApplication, QProgressDialog
+
+        dialog = QProgressDialog(f"Downloading LocalRCA {tag} …", "Cancel", 0, 100, self)
+        dialog.setWindowTitle("Updating LocalRCA")
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setValue(0)
+
+        worker = UpdateWorker(tag, __version__, self)
+        self._update_worker = worker
+        self.install_update_button.setEnabled(False)
+        self.update_button.setEnabled(False)
+
+        def on_progress(done: int, total: int):
+            if total:
+                dialog.setValue(int(done * 100 / total))
+                dialog.setLabelText(
+                    f"Downloading LocalRCA {tag} … {done / 1e6:.0f} of {total / 1e6:.0f} MB")
+            else:
+                dialog.setLabelText(f"Downloading LocalRCA {tag} … {done / 1e6:.0f} MB")
+
+        def on_stage(text: str):
+            dialog.setLabelText(text)
+            dialog.setRange(0, 0)               # busy indicator while verifying/extracting
+
+        def on_failed(message: str):
+            dialog.close()
+            self.install_update_button.setEnabled(True)
+            self.update_button.setEnabled(True)
+            self._set_update_text(message)
+            QMessageBox.warning(self, "Update not installed", message)
+
+        def on_ready(prepared):
+            dialog.setLabelText("Installing … LocalRCA will reopen in a few seconds.")
+            try:
+                updater.launch_swap(prepared)
+            except OSError as exc:
+                on_failed(f"Couldn't start the installer ({exc}). Nothing was changed.")
+                return
+            QApplication.quit()
+
+        worker.progress.connect(on_progress)
+        worker.stage.connect(on_stage)
+        worker.failed.connect(on_failed)
+        worker.ready.connect(on_ready)
+        dialog.canceled.connect(worker.cancel)
+        worker.start()
+
     def _check_for_update(self):
         """Ask GitHub whether a newer release exists. Nothing else.
 
@@ -240,39 +385,45 @@ class DataView(QWidget):
             connection = store.connect(config.db_path())
             store.init_schema(connection)
         except Exception as exc:  # noqa: BLE001
-            self.collection_state.setText(f"Could not check: {exc}")
+            self._set_update_text(f"Could not check: {exc}")
             return
 
         if not updates.is_enabled(connection):
             answer = QMessageBox.question(
                 self, "Check for updates",
                 "This contacts github.com to read the version number of the "
-                "newest release, and nothing else.\n\n"
-                "No telemetry is sent, nothing is downloaded or installed, and "
-                "the check only ever runs when you press this button.\n\n"
+                "newest release.\n\n"
+                "No telemetry is sent. Nothing is downloaded or installed "
+                "unless you then press \"Update to …\", and the check only "
+                "ever runs when you press this button.\n\n"
                 "It is the only part of this application that uses the "
                 "network. Allow it?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
-                self.collection_state.setText("Update checks stay off.")
+                self._set_update_text("Update checks stay off.")
                 return
             updates.set_enabled(connection, True)
 
         self.update_button.setEnabled(False)
-        self.collection_state.setText("Checking …")
+        self._set_update_text("Checking …")
         status = updates.check(__version__, conn=connection)
         self.update_button.setEnabled(True)
 
         if not status.checked:
-            self.collection_state.setText(status.reason)
+            self._set_update_text(status.reason)
         elif status.available:
-            self.collection_state.setText(
+            self._latest_tag = status.latest
+            self.install_update_button.setText(f"Update to {status.latest}")
+            self.install_update_button.setVisible(True)
+            self._set_update_text(
                 f"Version {status.latest} is available (you have {status.current}). "
-                f"Download it from {status.url}"
+                f"Click <b>Update to {status.latest}</b>, or download it from "
+                f'<a href="{status.url}">{status.url}</a>'
             )
         else:
-            self.collection_state.setText(
+            self.install_update_button.setVisible(False)
+            self._set_update_text(
                 f"Up to date ({__version__})." if not status.reason
                 else f"{status.reason} ({__version__})."
             )
