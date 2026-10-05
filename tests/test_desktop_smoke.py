@@ -591,6 +591,35 @@ def test_window_fits_the_screen_it_opens_on(qtbot, monkeypatch):
     assert wide.height() <= mw.PREFERRED_SIZE[1]
 
 
+def test_window_opens_as_a_normal_window_on_a_scaled_laptop(qtbot, monkeypatch):
+    """A 1366x768 panel at 125% scaling leaves ~1093x590 usable.
+
+    That is below MINIMUM_SIZE, and the old code maximised there, so on a
+    teammate's laptop the app filled the whole screen. It must open as a
+    movable window that fits, with content scrolling inside.
+    """
+    from PySide6.QtCore import QRect
+    from pipeline import engine
+
+    from desktop import main_window as mw
+
+    monkeypatch.setattr(engine, "model_status", lambda path: engine.ModelStatus(
+        exists=True, age_days=1.0))
+
+    class _Screen:
+        def availableGeometry(self):
+            return QRect(0, 0, 1093, 590)
+
+    monkeypatch.setattr(mw.QApplication, "primaryScreen", staticmethod(lambda: _Screen()))
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    assert not window.isMaximized() and not window.isFullScreen()
+    assert window.width() < 1093 and window.height() < 590, window.size()
+    assert window.minimumWidth() <= window.width()
+    assert window.minimumHeight() <= window.height()
+
+
 def test_verdict_banner_states_the_finding_for_every_evidence_case(qtbot):
     """The honesty of this project lived four tabs deep in raw markdown.
 
@@ -1068,3 +1097,25 @@ def test_the_wait_for_a_baseline_shows_progress(qtbot, monkeypatch):
     # so a "quarter of the way collected" state must not paint the training
     # bar as 25% done -- that would misread as a run already underway.
     assert view.progress_bar.isVisible() is False
+
+
+def test_consent_dialog_fits_a_small_screen_with_buttons_visible(qtbot, monkeypatch):
+    """The consent text was one tall label; on a 1366x768 laptop at 125%
+    scaling the dialog ran off the bottom and hid "Start collecting"."""
+    from PySide6.QtCore import QRect
+
+    from desktop import consent
+
+    class _Screen:
+        def availableGeometry(self):
+            return QRect(0, 0, 1093, 590)
+
+    monkeypatch.setattr(consent.QApplication, "primaryScreen", staticmethod(lambda: _Screen()))
+    dialog = consent.ConsentDialog()
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.height() <= 590 and dialog.width() <= 1093, dialog.size()
+    # Text scrolls inside; the buttons are outside the scroll area and on screen.
+    assert dialog.scroll.verticalScrollBar().maximum() > 0
+    assert dialog.buttons.isVisible()
+    assert dialog.buttons.geometry().bottom() <= dialog.height()

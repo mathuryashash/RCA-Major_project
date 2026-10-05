@@ -19,8 +19,15 @@ from version import __version__
 #: Below this the three tabs cannot lay out without clipping their controls.
 MINIMUM_SIZE = (1024, 640)
 
-#: Comfortable on a large display without swallowing the whole desktop.
-PREFERRED_SIZE = (1500, 950)
+#: Opens as a compact window, not one that swallows the desktop; every tab
+#: scrolls, so a smaller window loses nothing.
+PREFERRED_SIZE = (1280, 800)
+
+#: Share of the usable screen the window may take when it opens.
+SCREEN_FRACTION = 0.85
+
+#: Smallest floor ever applied, for very small or heavily scaled displays.
+FLOOR_SIZE = (720, 480)
 
 
 def _scrollable(widget):
@@ -49,14 +56,20 @@ class MainWindow(QMainWindow):
             return
 
         available = screen.availableGeometry()      # excludes the taskbar
-        self.setMinimumSize(*MINIMUM_SIZE)
-
-        if available.width() < MINIMUM_SIZE[0] or available.height() < MINIMUM_SIZE[1]:
-            self.showMaximized()
-            return
-
-        width = min(PREFERRED_SIZE[0], int(available.width() * 0.9))
-        height = min(PREFERRED_SIZE[1], int(available.height() * 0.9))
+        # Never maximise. On a 1366x768 laptop at 125-150% scaling the usable
+        # desktop drops below MINIMUM_SIZE, and the old code went full screen
+        # there -- users wanted a normal window they could move, with the
+        # content scrolling inside it. Every tab is already in a scroll area,
+        # so the floor can shrink to fit the screen without clipping anything.
+        width = min(PREFERRED_SIZE[0], int(available.width() * SCREEN_FRACTION))
+        height = min(PREFERRED_SIZE[1], int(available.height() * SCREEN_FRACTION))
+        # The user may shrink it further; scrolling covers whatever no longer fits.
+        self.setMinimumSize(
+            min(FLOOR_SIZE[0], available.width()),
+            min(FLOOR_SIZE[1], available.height()),
+        )
+        width = max(width, self.minimumWidth())
+        height = max(height, self.minimumHeight())
         self.resize(width, height)
         # Centre on the screen the user is actually looking at, rather than
         # wherever Qt would place it on a multi-monitor desktop.

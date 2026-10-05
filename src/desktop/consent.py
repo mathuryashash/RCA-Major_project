@@ -6,7 +6,11 @@ and collection silently never began. For a tool that records process names
 and Event Log entries, the moment of asking belongs in front of the user.
 """
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QVBoxLayout
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QLabel, QScrollArea,
+    QVBoxLayout,
+)
 
 from telemetry import config, store
 from telemetry.collector import consent_granted, grant_consent
@@ -74,12 +78,22 @@ class ConsentDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Before collection begins")
-        self.setMinimumWidth(620)
 
         layout = QVBoxLayout(self)
         disclosure = QLabel(DISCLOSURE)
         disclosure.setWordWrap(True)                # QLabel detects the markup
-        layout.addWidget(disclosure)
+        disclosure.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        disclosure.setContentsMargins(4, 0, 12, 0)
+        # The disclosure scrolls; the checkbox and buttons sit outside the
+        # scroll area. As one tall label, the dialog grew past the bottom of a
+        # 1366x768 laptop at 125% scaling and pushed "Start collecting" off
+        # screen, so a first-time user had no way to agree.
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(disclosure)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self.scroll, stretch=1)
 
         self.capture_messages = QCheckBox(
             "Also store Event Log message text (redacted). Off by default."
@@ -93,6 +107,25 @@ class ConsentDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.buttons = buttons
+        self._size_to_screen()
+
+    def _size_to_screen(self) -> None:
+        """Open as a compact window that fits the screen; the text scrolls."""
+        self.setMinimumSize(420, 320)
+        width, height = 760, 560
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()   # excludes the taskbar
+            width = min(width, int(available.width() * 0.8))
+            height = min(height, int(available.height() * 0.8))
+            self.resize(max(width, 420), max(height, 320))
+            self.move(
+                available.x() + (available.width() - self.width()) // 2,
+                available.y() + (available.height() - self.height()) // 2,
+            )
+        else:
+            self.resize(width, height)
 
 
 def ensure_consent(parent=None) -> bool:
