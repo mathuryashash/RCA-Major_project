@@ -545,7 +545,53 @@ def test_a_failed_check_is_reported_not_raised(monkeypatch):
 
     assert status.checked is False
     assert status.available is False          # never claim an update on failure
-    assert "could not reach" in status.reason
+    assert "Couldn't reach GitHub" in status.reason
+    assert updates.RELEASES_PAGE in status.reason   # always gives a manual route
+
+
+def test_dns_failure_reads_as_a_network_problem_not_a_crash(monkeypatch):
+    """A teammate on blocked Wi-Fi saw '<urlopen error [Errno 11001]
+    getaddrinfo failed>' verbatim."""
+    import socket
+    import urllib.error
+
+    from telemetry import updates
+
+    def no_dns(*args, **kwargs):
+        raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+
+    monkeypatch.setattr(updates.urllib.request, "urlopen", no_dns)
+    status = updates.check("1.5.3", force=True)
+    assert status.checked is False
+    assert "Errno" not in status.reason and "urlopen" not in status.reason
+    assert "can't find github.com" in status.reason
+
+
+def test_falls_back_to_the_release_page_when_the_api_is_blocked(monkeypatch):
+    """api.github.com blocked or rate-limited, github.com reachable."""
+    import urllib.error
+
+    from telemetry import updates
+
+    class _Redirected:
+        def geturl(self):
+            return f"{updates.RELEASES_PAGE}/tag/v1.6.0"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def route(request, timeout=None):
+        if "api.github.com" in request.full_url:
+            raise urllib.error.URLError("blocked")
+        assert request.data is None
+        return _Redirected()
+
+    monkeypatch.setattr(updates.urllib.request, "urlopen", route)
+    status = updates.check("1.5.4", force=True)
+    assert status.checked and status.available and status.latest == "v1.6.0"
 
 
 def test_the_request_sends_nothing_about_the_machine(monkeypatch):

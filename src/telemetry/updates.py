@@ -86,6 +86,46 @@ def _parse(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in found[:3]) if found else (0,)
 
 
+def _friendly_reason(exc: BaseException) -> str:
+    """Turn a socket error into one sentence a user can act on.
+
+    The raw text ("<urlopen error [Errno 11001] getaddrinfo failed>") was shown
+    as-is, which tells a user nothing about whether the app is broken.
+    """
+    text = str(exc).lower()
+    if "getaddrinfo" in text or "11001" in text or "name or service not known" in text:
+        cause = "Couldn't reach GitHub: this network can't find github.com (offline, or blocked by Wi-Fi/VPN)."
+    elif isinstance(exc, TimeoutError) or "timed out" in text:
+        cause = "Couldn't reach GitHub: the connection timed out."
+    elif "403" in text or "429" in text or "rate limit" in text:
+        cause = "GitHub is limiting checks from this network right now."
+    elif "certificate" in text or "ssl" in text:
+        cause = "Couldn't reach GitHub securely (a network filter may be intercepting HTTPS)."
+    else:
+        cause = "Couldn't reach GitHub."
+    return f"{cause} Check for new versions at {RELEASES_PAGE}"
+
+
+def _latest_tag_from_redirect(current_version: str) -> str | None:
+    """Read the newest tag from github.com/.../releases/latest's redirect.
+
+    Same privacy shape as the API call: a bare GET with no query string. The
+    final URL ends in /tag/<version>, so only that one value is read.
+    """
+    request = urllib.request.Request(
+        f"{RELEASES_PAGE}/latest",
+        headers={"User-Agent": f"LocalRCA/{current_version}"},
+        method="HEAD",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            final_url = response.geturl()
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+    match = re.search(r"/releases/tag/([^/?#]+)$", final_url or "")
+    return match.group(1) if match else None
+
+
 def check(current_version: str, *, conn=None, force: bool = False) -> UpdateStatus:
     """Ask whether a newer release exists.
 
@@ -111,9 +151,19 @@ def check(current_version: str, *, conn=None, force: bool = False) -> UpdateStat
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return UpdateStatus(checked=False, reason=f"could not reach the release page: {exc}")
+        # api.github.com is blocked on some campus networks and rate-limits
+        # anonymous callers at 60 requests an hour; github.com itself often
+        # still works. Try the release page redirect before giving up.
+        _LOGGER.info("Release API unreachable (%s); trying the release page", exc)
+        tag = _latest_tag_from_redirect(current_version)
+        if tag is None:
+            return UpdateStatus(checked=False, reason=_friendly_reason(exc))
+        payload = {"tag_name": tag, "html_url": f"{RELEASES_PAGE}/tag/{tag}"}
     except (ValueError, json.JSONDecodeError) as exc:
-        return UpdateStatus(checked=False, reason=f"unexpected response: {exc}")
+        return UpdateStatus(
+            checked=False,
+            reason=f"GitHub sent an unexpected reply. Check {RELEASES_PAGE} directly.",
+        )
 
     latest = (payload or {}).get("tag_name")
     if not latest:

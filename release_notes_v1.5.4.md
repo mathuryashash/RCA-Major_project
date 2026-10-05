@@ -7,7 +7,9 @@ Download LocalRCA-v1.5.4-windows-x64.zip, extract it, and run "Install LocalRCA.
 - **Opens as a normal window, not full screen.** On a 1366x768 laptop at 125-150% display scaling the app used to maximise and fill the whole screen. It now opens centred at about 85% of the usable screen (at most 1280x800), and every tab scrolls inside the window.
 - **The first-run consent screen fits the screen.** The disclosure text now scrolls inside a compact dialog, and the "Start collecting" / "Not now" buttons always stay visible at the bottom. Before, on small screens the dialog ran off the bottom and hid the buttons.
 
-No change to collection, training or analysis. Tests: 202 passed (2 new tests check both windows fit a 1093x590 screen).
+- **"Check for updates" works on more networks and explains failures.** It used to show raw errors like `<urlopen error [Errno 11001] getaddrinfo failed>`. If api.github.com is blocked or rate-limited it now falls back to github.com, and if GitHub is unreachable it says so in plain words with the releases link.
+
+No change to collection, training or analysis. Tests: 204 passed.
 
 ## Install
 
