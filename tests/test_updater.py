@@ -94,6 +94,45 @@ def test_stage_finds_both_apps_and_rejects_path_escape(appdata, tmp_path):
         updater.stage(evil, "v9.9.8")
 
 
+def test_a_dropped_connection_resumes_instead_of_failing(appdata, monkeypatch):
+    """A real 270 MB download from GitHub was cut with WinError 10054."""
+    data = _zip_bytes() * 50
+    sha = hashlib.sha256(data).hexdigest()
+    calls = []
+
+    class _Cut(_Resp):
+        def __init__(self, body, status, full):
+            super().__init__(body)
+            self.status = status
+            self.headers = {"Content-Length": str(len(full))}
+            self._sent = 0
+
+        def read(self, n=-1):
+            if self._sent > len(self._b.getvalue()) // 2:
+                raise ConnectionResetError(10054, "forcibly closed")
+            chunk = self._b.read(min(n if n > 0 else 1 << 30, 4096))
+            self._sent += len(chunk)
+            return chunk
+
+    def fake(request, timeout=None):
+        if request.full_url.endswith(".sha256"):
+            return _Resp(sha.encode())
+        rng = request.get_header("Range")
+        calls.append(rng)
+        if not rng:
+            return _Cut(data, 200, data)                # drops halfway
+        start = int(rng.split("=")[1].rstrip("-"))
+        resp = _Resp(data[start:])
+        resp.status = 206
+        return resp
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+    path = updater.download("v9.9.9", "1.5.5")
+    assert path.read_bytes() == data
+    assert calls[0] is None and calls[1].startswith("bytes=") and calls[1] != "bytes=0-"
+
+
 def test_source_checkout_cannot_self_update():
     assert updater.can_self_update() is False
 

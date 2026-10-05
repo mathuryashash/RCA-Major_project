@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -45,6 +46,7 @@ _LOGGER = get_logger(__name__)
 DOWNLOAD_BASE = "https://github.com/mathuryashash/RCA-Major_project/releases/download"
 CHUNK = 1 << 20
 TIMEOUT_SECONDS = 30
+MAX_RETRIES = 8
 DESKTOP_DIR, COLLECTOR_DIR = "RCA-Desktop", "RCA-Collector"
 
 
@@ -92,9 +94,10 @@ def _valid_tag(tag: str) -> str:
     return tag
 
 
-def _get(url: str, version: str):
-    request = urllib.request.Request(
-        url, headers={"User-Agent": f"LocalRCA/{version}"}, method="GET")
+def _get(url: str, version: str, extra_headers: dict | None = None):
+    headers = {"User-Agent": f"LocalRCA/{version}"}
+    headers.update(extra_headers or {})
+    request = urllib.request.Request(url, headers=headers, method="GET")
     return urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS)
 
 
@@ -126,35 +129,64 @@ def download(tag: str, version: str,
         return final                                    # already downloaded
 
     zip_url, _ = asset_urls(tag)
-    digest = hashlib.sha256()
-    try:
-        with _get(zip_url, version) as response, open(partial, "wb") as out:
-            total = int(response.headers.get("Content-Length") or 0)
-            done = 0
-            while True:
-                if cancelled and cancelled():
-                    raise UpdateError("Update cancelled. Nothing was changed.")
-                chunk = response.read(CHUNK)
-                if not chunk:
-                    break
-                out.write(chunk)
-                digest.update(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, total)
-    except UpdateError:
+    total = 0
+    failures = 0
+    # GitHub's CDN drops long downloads now and then ("connection forcibly
+    # closed"), so a 270 MB file over a slow link must survive that: resume
+    # from the bytes already on disk with a Range request, a few times.
+    if partial.exists() and not resume_ok(partial):
         partial.unlink(missing_ok=True)
-        raise
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        partial.unlink(missing_ok=True)
-        raise UpdateError(f"The download failed ({exc}). Nothing was changed.") from exc
+    while True:
+        done = partial.stat().st_size if partial.exists() else 0
+        try:
+            headers = {"Range": f"bytes={done}-"} if done else None
+            with _get(zip_url, version, headers) as response:
+                status = getattr(response, "status", 200)
+                if done and status != 206:          # server ignored Range: start over
+                    done = 0
+                length = int(response.headers.get("Content-Length") or 0)
+                total = (done + length) if length else total
+                with open(partial, "ab" if done else "wb") as out:
+                    while True:
+                        if cancelled and cancelled():
+                            raise UpdateError("Update cancelled. Nothing was changed.")
+                        chunk = response.read(CHUNK)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, total)
+            if total and done < total:
+                raise ConnectionResetError("download ended early")
+            break
+        except UpdateError:
+            partial.unlink(missing_ok=True)
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            failures += 1
+            _LOGGER.info("Update download interrupted at %d bytes (%s); attempt %d", done, exc, failures)
+            if failures > MAX_RETRIES:
+                partial.unlink(missing_ok=True)
+                raise UpdateError(
+                    f"The download kept being interrupted ({exc}). Check your connection and "
+                    f"try again, or download it from {RELEASES_PAGE}. Nothing was changed.") from exc
+            time.sleep(min(2 * failures, 10))
 
-    if digest.hexdigest() != expected:
+    if _sha256(partial) != expected:
         partial.unlink(missing_ok=True)
         raise UpdateError("The download didn't match its published checksum, so it was "
                           "discarded. Nothing was changed.")
     os.replace(partial, final)
     return final
+
+
+def resume_ok(partial: Path) -> bool:
+    """A leftover partial file is only reused from the same day's attempt."""
+    try:
+        return (time.time() - partial.stat().st_mtime) < 24 * 3600
+    except OSError:
+        return False
 
 
 def _sha256(path: Path) -> str:
