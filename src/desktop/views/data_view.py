@@ -602,7 +602,18 @@ class DataView(QWidget):
 
         if self._refresh_stall_summary():
             return
-        if coverage >= 90 and breaks <= 3:
+        if days < 1:
+            # A few samples are trivially 100% covered, so "Healthy, 0 days"
+            # read as a contradiction on a fresh install. Say how long instead.
+            hours = days * 24
+            span = (f"{hours * 60:.0f} minutes" if hours < 1
+                    else f"{hours:.0f} hour{'s' if round(hours) != 1 else ''}")
+            style = "dataSummaryWarn"
+            text = (
+                f"\U0001F7E1 Just started — collecting for {span} so far. Keep the "
+                f"app running; training unlocks after about a day of data."
+            )
+        elif coverage >= 90 and breaks <= 3:
             style = "dataSummaryGood"
             text = (
                 f"\U0001F7E2 Healthy — LocalRCA has been watching this PC for "
