@@ -133,6 +133,71 @@ def test_a_dropped_connection_resumes_instead_of_failing(appdata, monkeypatch):
     assert calls[0] is None and calls[1].startswith("bytes=") and calls[1] != "bytes=0-"
 
 
+def test_a_slow_link_that_keeps_moving_is_not_abandoned(appdata, monkeypatch):
+    """Measured 20 KB/s on campus Wi-Fi: timeouts every few MB, but always progress.
+
+    More interruptions than MAX_RETRIES must still finish, because each one
+    made progress. Only stalls count."""
+    data = bytes(range(256)) * 400                      # 100 KB
+    sha = hashlib.sha256(data).hexdigest()
+    step = len(data) // (updater.MAX_RETRIES + 5)       # more cuts than the retry limit
+
+    class _Slow(_Resp):
+        def __init__(self, start):
+            super().__init__(data[start:start + step])
+            self.status = 206 if start else 200
+            self.headers = {"Content-Length": str(len(data) - start)}
+            self._left = len(data) - start > step
+
+        def read(self, n=-1):
+            chunk = self._b.read(n)
+            if not chunk and self._left:
+                raise TimeoutError("The read operation timed out")
+            return chunk
+
+    def fake(request, timeout=None):
+        if request.full_url.endswith(".sha256"):
+            return _Resp(sha.encode())
+        rng = request.get_header("Range")
+        return _Slow(int(rng.split("=")[1].rstrip("-")) if rng else 0)
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+    assert updater.download("v9.9.9", "1.5.6").read_bytes() == data
+
+
+def test_a_stalled_download_keeps_its_progress_for_the_next_try(appdata, monkeypatch):
+    data = bytes(range(256)) * 100
+    sha = hashlib.sha256(data).hexdigest()
+    served = {"first": True}
+
+    class _Stall(_Resp):
+        def __init__(self, body):
+            super().__init__(body)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def read(self, n=-1):
+            chunk = self._b.read(n)
+            if not chunk:
+                raise TimeoutError("The read operation timed out")
+            return chunk
+
+    def fake(request, timeout=None):
+        if request.full_url.endswith(".sha256"):
+            return _Resp(sha.encode())
+        if served["first"]:
+            served["first"] = False
+            return _Stall(data[:1000])                 # 1000 bytes, then nothing
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+    with pytest.raises(updater.UpdateError, match="Press Update again to resume"):
+        updater.download("v9.9.9", "1.5.6")
+    part = updater.updates_dir() / (updater.asset_name("v9.9.9") + ".part")
+    assert part.stat().st_size == 1000                  # kept, so the next click resumes
+
+
 def test_source_checkout_cannot_self_update():
     assert updater.can_self_update() is False
 

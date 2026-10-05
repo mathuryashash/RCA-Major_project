@@ -131,6 +131,7 @@ def download(tag: str, version: str,
     zip_url, _ = asset_urls(tag)
     total = 0
     failures = 0
+    last_size = -1
     # GitHub's CDN drops long downloads now and then ("connection forcibly
     # closed"), so a 270 MB file over a slow link must survive that: resume
     # from the bytes already on disk with a Range request, a few times.
@@ -164,13 +165,19 @@ def download(tag: str, version: str,
             partial.unlink(missing_ok=True)
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            failures += 1
-            _LOGGER.info("Update download interrupted at %d bytes (%s); attempt %d", done, exc, failures)
+            # Only stalls count toward giving up. A slow link that keeps
+            # moving -- even 20 KB/s, measured on this project's own Wi-Fi --
+            # is making progress and should be allowed to finish.
+            now_have = partial.stat().st_size if partial.exists() else 0
+            failures = 0 if now_have > last_size else failures + 1
+            last_size = now_have
+            _LOGGER.info("Update download interrupted at %d bytes (%s); stalls %d", now_have, exc, failures)
             if failures > MAX_RETRIES:
-                partial.unlink(missing_ok=True)
+                # Keep what arrived: pressing Update again resumes from here.
                 raise UpdateError(
-                    f"The download kept being interrupted ({exc}). Check your connection and "
-                    f"try again, or download it from {RELEASES_PAGE}. Nothing was changed.") from exc
+                    f"The download stalled ({exc}) at {now_have / 1e6:.0f} MB. Press Update "
+                    f"again to resume from there, or download it from {RELEASES_PAGE}. "
+                    "Nothing was changed.") from exc
             time.sleep(min(2 * failures, 10))
 
     if _sha256(partial) != expected:
