@@ -6,7 +6,7 @@ From v1.5.5 you can use **Check for updates** in the app instead.
 ## What changed
 
 - **Laptops can train.** On a PC with a battery nearly every reading was thrown away, so the Train button stayed grey for good. Readings you already have are repaired the first time the new version runs.
-- **The window no longer freezes.** History is read in the background. On four months of recordings the window opens in about 2 seconds instead of 30.
+- **The window no longer freezes.** History is read in the background. With four months of recordings on a busy PC, the app opened in 21-37 seconds instead of 86-99, and the 12-14 second freezes afterwards are gone.
 - **Fewer false links.** The causal test now pays for trying several delays. On 20-minute stretches of unrelated random data it finds a link 3% of the time instead of 20%. The cost: in stretches that short it also misses more real ones (69% found instead of 84%). From 30 minutes up almost nothing is lost.
 - **Short incidents are analysed.** They now include the 20 minutes leading up to them. Before, about half were "too short to test".
 - **Clearer wording.** Local times, incidents described by what stood out, the busiest programs beside the verdict, and no more "directly caused".
