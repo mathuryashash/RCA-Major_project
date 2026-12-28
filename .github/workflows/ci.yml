@@ -92,6 +92,12 @@ jobs:
         shell: powershell
         run: .\packaging\build.ps1
 
+      - name: The packaged app can train and explain
+        shell: powershell
+        run: |
+          .venv-build\Scripts\python.exe packaging\try_build.py dist\RCA-Desktop\RCA-Desktop.exe
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:LOCALAPPDATA\RCA\desktop.log"; exit 1 }
+
       - name: Package
         shell: powershell
         run: .\packaging\make_release.ps1
@@ -189,7 +195,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
-            libxcb-xinerama0 libxcb-xkb1 fonts-dejavu-core
+            libxcb-xinerama0 libxcb-xkb1 fonts-dejavu-core xvfb imagemagick
 
       - name: Build
         run: bash packaging/build_posix.sh
@@ -203,10 +209,20 @@ jobs:
             export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
             for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
             tar -C unpacked -xzf dist/LocalRCA-*.tar.gz
+            QT_QPA_PLATFORM=offscreen .venv-build/bin/python packaging/try_build.py unpacked/LocalRCA-*/RCA-Desktop/RCA-Desktop
+            xvfb-run -a -s "-screen 0 1366x768x24" python3 packaging/smoke_posix.py unpacked/LocalRCA-*
           else
             ditto -x -k dist/LocalRCA-*.zip unpacked
+            .venv-build/bin/python packaging/try_build.py unpacked/LocalRCA-*/LocalRCA.app/Contents/MacOS/RCA-Desktop
+            python3 packaging/smoke_posix.py unpacked/LocalRCA-*
           fi
-          python3 packaging/smoke_posix.py unpacked/LocalRCA-*
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-${{ matrix.name }}
+          path: window.png
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         with:

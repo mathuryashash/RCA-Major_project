@@ -20,7 +20,7 @@
 ## What this is
 
 When a machine gets slow, working out why means manually lining up resource
-graphs against the Windows Event Log and guessing. This tool does that
+graphs against the system's own log and guessing. This tool does that
 automatically.
 
 A background collector records what the machine is actually doing. An LSTM
@@ -169,6 +169,13 @@ what the first-run dialog does:
 .\RCA-Collector\RCA-Collector.exe accept-consent
 .\RCA-Collector\RCA-Collector.exe install
 ```
+
+### Linux and macOS
+
+New in version 1.8.0, and tested so far on GitHub's machines rather than on many
+people's own. Linux needs a 64-bit Intel/AMD processor, systemd and something as
+recent as Ubuntu 22.04; macOS needs Apple silicon and version 14 or newer.
+**[INSTALL.md](INSTALL.md#linux-and-macos)** has the steps and what differs.
 
 ### Uninstalling
 
@@ -354,10 +361,12 @@ src/
 ├── telemetry/           # collection: no analysis, no ML
 │   ├── collector.py     #   loop, burst sampling, consent gate
 │   ├── sampler.py       #   psutil + NVML snapshots
-│   ├── eventlog.py      #   Event Log, per-channel watermark
+│   ├── eventlog.py      #   Windows Event Log, per-channel watermark
+│   ├── oslog.py         #   the same from the Linux journal and macOS crash reports
 │   ├── store.py         #   SQLite schema and migrations
 │   ├── analysis.py      #   baseline selection, gaps, incidents
-│   └── schedule.py      #   autostart registration
+│   ├── schedule.py      #   autostart registration on Windows
+│   └── schedule_posix.py #  the same with systemd and launchd
 ├── models/              # LSTM autoencoder
 ├── causal_inference/    # Granger-based causal engine and topology prior
 ├── reporting/           # RCA report generation
@@ -371,7 +380,7 @@ src/
 ## Testing
 
 ```bash
-python -m pytest tests/ -q     # 69 tests
+python -m pytest tests/ -q
 ```
 
 Tests use recorded data and live system calls, never generated telemetry. The
@@ -392,8 +401,8 @@ Stated plainly, because you would be running this on your own machine.
 
 - **Self-signed.** Every user meets a SmartScreen warning on the download.
   The signature and the published SHA256 prove integrity, not identity.
-- **No update mechanism.** A defect that ships stays until you fetch a newer
-  release yourself.
+- **Updates wait for you.** The app looks for a new release only when you press
+  *Check for updates*. On Linux and macOS it can't install one either.
 - **No crash reporting**, and irreconcilably so: `desktop.log` never leaves the
   machine, which is the promise working as designed and also means problems are
   invisible unless you send that file.

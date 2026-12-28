@@ -180,6 +180,11 @@ def _ensure_collector_running() -> None:
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
+        from desktop import selftest
+
+        sys.exit(selftest.run(sys.argv[2]))
+
     app = QApplication(sys.argv)
     app.setApplicationName("RCA Desktop")
     apply_theme(app)

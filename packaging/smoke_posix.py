@@ -72,14 +72,16 @@ assert "scheduled: True" in run("status").stdout
 os.kill(first, signal.SIGKILL)
 wait("the system restarts it after a crash", lambda: [p for p in recorders() if p != first], 60)
 
-window = subprocess.Popen([str(desktop)], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+# On the real screen, and on a Mac the way a double-click opens it.
+window = subprocess.Popen(["open", "-W", "-n", str(root / "LocalRCA.app")] if MAC else [str(desktop)])
 time.sleep(60)
 assert window.poll() is None, f"the window closed by itself with code {window.returncode}"
+subprocess.run(["screencapture", "-x", "window.png"] if MAC else ["import", "-window", "root", "window.png"])
 log = (data / "desktop.log").read_text()
 print(log)
 assert "starting" in log and "ERROR" not in log and "Traceback" not in log
-window.kill()
-window.wait()
+subprocess.run(["pkill", "-f", "RCA-Desktop$"])
+window.wait(30)
 assert len(recorders()) == 1, "opening the window started a second recorder"
 
 (data / "stop.flag").touch()

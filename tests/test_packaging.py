@@ -60,3 +60,31 @@ def test_torch_modules_torch_imports_itself_are_not_excluded():
         # its torchvision/torchaudio neighbours are already there.
         parents = {module.rsplit(".", 1)[0], module}
         assert not (parents & excluded), f"{parents & excluded} would break `import torch`"
+
+
+def test_the_self_test_trains_and_names_the_cause(monkeypatch, tmp_path):
+    """Each packaged build is made to pass this too; see packaging/try_build.py."""
+    import json
+    import os
+    import sys
+
+    from desktop import selftest
+
+    monkeypatch.syspath_prepend(str(PACKAGING))
+    import try_build
+
+    monkeypatch.setenv("LOCALAPPDATA", os.environ["LOCALAPPDATA"])      # put back afterwards
+    try_build.make_store(tmp_path)
+    assert selftest.run(str(tmp_path)) == 0
+    try_build.check(json.loads((tmp_path / "selftest.json").read_text()))
+    sys.modules.pop("try_build")
+
+
+def test_a_build_that_cannot_train_fails_the_self_test(monkeypatch, tmp_path):
+    import os
+
+    from desktop import selftest
+
+    monkeypatch.setenv("LOCALAPPDATA", os.environ["LOCALAPPDATA"])
+    assert selftest.run(str(tmp_path)) == 1
+    assert "error" in (tmp_path / "selftest.json").read_text()

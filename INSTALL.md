@@ -1,5 +1,7 @@
 # Installing LocalRCA
 
+For Linux and macOS, go to [Linux and macOS](#linux-and-macos).
+
 Windows 10 or 11, 64-bit. No administrator rights are required, and nothing
 is written outside your own user profile.
 
@@ -156,6 +158,51 @@ temp directory. Reports you exported yourself are not touched, because you
 chose where those went.
 
 Then delete the extracted folder.
+
+---
+
+## Linux and macOS
+
+Both are new in version 1.8.0. They were tested on GitHub's Ubuntu 22.04 and
+macOS 15 machines, not yet on many people's own computers. Reports are welcome.
+
+| | Linux | macOS |
+|---|---|---|
+| Needs | 64-bit Intel/AMD, systemd, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) | Apple silicon (M1 or newer), macOS 14 or newer |
+| Download | `LocalRCA-vX.Y.Z-linux-x64.tar.gz` | `LocalRCA-vX.Y.Z-macos-arm64.zip` |
+| Check it | `sha256sum <file>` | `shasum -a 256 <file>` |
+| Start it | Extract, then run `RCA-Desktop/RCA-Desktop` | Extract, drag **LocalRCA** to Applications, open it from there |
+| Runs at login as | the systemd user service `localrca-collector` | the launch agent `io.github.mathuryashash.localrca` |
+| Data | `~/.local/share/RCA` | `~/Library/Application Support/RCA` |
+
+Intel Macs are not supported: PyTorch, which runs the model, no longer is there.
+
+**macOS will refuse to open it the first time.** The app is not signed with a
+paid Apple certificate, so Apple cannot vouch for it. Check the SHA256 first.
+Then try to open it once, go to **System Settings → Privacy & Security**,
+scroll down and press **Open Anyway**.
+
+**What is different from Windows:**
+
+- *Fix Problems* can end a program, but not slow one down. These systems let you
+  lower a program's priority but not raise it again, so it could not be undone.
+- The application in front of you and the keyboard idle time are not recorded.
+- Faults come from the system journal on Linux and from crash reports on macOS.
+  Reading the journal takes an account in the `adm`, `wheel` or
+  `systemd-journal` group, which the first account usually is.
+- macOS does not say how busy a disk is, or which program is using it.
+- A new version is not installed by the app. Download it and replace the old
+  folder. Your data is kept.
+
+**Removing it:**
+
+```bash
+./RCA-Collector/RCA-Collector uninstall                                                        # Linux
+/Applications/LocalRCA.app/Contents/Resources/RCA-Collector/RCA-Collector uninstall    # macOS
+```
+
+This stops recording and keeps your data; `delete-all-data` in its place erases
+that too. Then delete the folder or the app.
 
 ---
 

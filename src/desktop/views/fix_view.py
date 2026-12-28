@@ -64,7 +64,7 @@ class FixView(QWidget):
         why.addWidget(self.cause_button)
         layout.addLayout(why)
 
-        box = QGroupBox("What is using this PC")
+        box = QGroupBox(f"What is using this {'Mac' if config.MACOS else 'PC'}")
         inside = QVBoxLayout(box)
         row = QHBoxLayout()
         self._picker = QButtonGroup(self)
@@ -78,6 +78,8 @@ class FixView(QWidget):
             self._picker.addButton(button)
             self.resource_buttons[resource] = button
             row.addWidget(button)
+        # macOS says neither how busy a disk is nor which program is using it.
+        self.resource_buttons["disk"].setVisible(not config.MACOS)
         inside.addLayout(row)
 
         self.table = QTableWidget(0, 3)
@@ -259,7 +261,7 @@ class FixView(QWidget):
 
     def _suggest(self, resource: str) -> None:
         """Switch the list, unless the pointer is on it and about to press something."""
-        if not self.table.underMouse():
+        if not self.table.underMouse() and not (config.MACOS and resource == "disk"):
             self.show_resource(resource)
 
     def show_resource(self, resource: str, *_) -> None:

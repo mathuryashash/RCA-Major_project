@@ -32,6 +32,21 @@ mkdir -p "$stage"
 cp LICENSE THIRD-PARTY-NOTICES.md INSTALL.md README.md "$stage"/
 
 if [ "$platform" = macos-arm64 ]; then
+  start="Drag LocalRCA.app to your Applications folder and open it from there."
+else
+  start="Run RCA-Desktop/RCA-Desktop. Keep both folders together, somewhere they can stay."
+fi
+cat > "$stage/START-HERE.txt" <<EOF
+LocalRCA v$version
+
+$start
+
+The first start is slow. Nothing is recorded until you agree, and nothing is
+ever uploaded. INSTALL.md has the details, including what your system may say
+about a program from an unknown developer and how to remove LocalRCA again.
+EOF
+
+if [ "$platform" = macos-arm64 ]; then
   # One app to drag to Applications, with the recorder inside it.
   mv dist/RCA-Collector dist/LocalRCA.app/Contents/Resources/RCA-Collector
   # Adding a folder broke the seal PyInstaller put on the bundle. "-" signs it
