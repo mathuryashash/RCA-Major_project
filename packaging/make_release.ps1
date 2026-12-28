@@ -68,7 +68,8 @@ trusted root program. Pass -PfxPath to sign.ps1 with such a certificate to
 clear SmartScreen once it has built install reputation.
 
 Nothing is collected until you agree on first launch, and nothing is ever
-uploaded: the application makes no network connections.
+uploaded. The recorder never uses the network; the application contacts
+github.com only if you press Check for updates.
 "@ | Set-Content "$staging\START-HERE.txt" -Encoding utf8
 
 $zip = "dist\$name.zip"

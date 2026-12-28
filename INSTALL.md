@@ -15,7 +15,7 @@ Decide before downloading, not afterwards:
 | After extraction | **731 MB** |
 | Collected data | **~3.3 MB per day**, capped by retention |
 | Memory while open | ~430 MB |
-| Before it is useful | **~21 hours** of collection |
+| Before it is useful | **~10.5 hours** of collection |
 
 Most of what remains is PyTorch, which runs the model: 351 MB of the 731. The
 figures used to add roughly another 360 MB of bundled web browser, which
@@ -111,11 +111,11 @@ To check on it at any point:
 ## 4. Wait for a baseline
 
 The model learns *your* machine's normal behaviour, so there is nothing to
-train against until enough clean telemetry exists — roughly **21 hours of
-uninterrupted collection**. Stage 1 shows the remaining time and unlocks the
+train against until enough clean telemetry exists — roughly **10.5 hours of
+clean collection**, over as many sessions as it takes. Stage 1 shows the remaining time and unlocks the
 Train button by itself.
 
-Training then takes under a minute. Stage 2 unlocks once a model exists.
+Training is quick at first and takes several minutes once there are months of history. Stage 2 unlocks once a model exists.
 
 ---
 

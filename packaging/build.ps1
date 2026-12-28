@@ -8,8 +8,11 @@
 # a no-op when nothing changed.
 #
 #   -SkipSync   build with .venv-build as it is (offline rebuilds)
+#   -NoInstall  build only. Without it, a machine that has LocalRCA installed is
+#               re-registered to run from this folder and its collector starts,
+#               which is wrong for a trial build in a second checkout.
 
-param([switch]$SkipSync)
+param([switch]$SkipSync, [switch]$NoInstall)
 
 $ErrorActionPreference = "Stop"
 
@@ -112,7 +115,7 @@ if ($cudaDlls) {
 # every rebuild silently un-listed an installed application. The desktop app
 # repairs this at launch too; doing it here closes the window in between.
 $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalRCA'
-if (Test-Path $arp) {
+if ((Test-Path $arp) -and -not $NoInstall) {
     Write-Host "Restoring the Start menu shortcut..."
     # Cosmetic: a failure here must not fail a build that has already succeeded.
     $ErrorActionPreference = "Continue"

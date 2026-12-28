@@ -8,7 +8,7 @@ read a report — with the real timings measured on a live installation.
 ## The whole path at a glance
 
 ```
- install ──► consent ──► collect ──► (≈21 h) ──► train ──► detect ──► analyse ──► report
+ install ──► consent ──► collect ──► (≈10.5 h) ──► train ──► detect ──► analyse ──► report
                             ▲                                                      │
                             └──────────── continues in the background ─────────────┘
 ```
@@ -82,7 +82,7 @@ consequential number in the system.
 
 Training needs **250 clean windows**. "Clean" excludes any segment containing
 an anomalous event, and windows never span a gap. With stride 5 and window 12
-that is ~1,262 uninterrupted samples ≈ **21 hours** of collection.
+that is ~1,262 clean samples ≈ **10.5 hours** of collection.
 
 ```
 analysis.baseline_status
