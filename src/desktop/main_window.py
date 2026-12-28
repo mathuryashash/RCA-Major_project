@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from desktop.branding import app_icon
 from desktop.state import AppState
 from desktop.views.data_view import DataView
+from desktop.views.fix_view import FixView
 from desktop.views.stage1_view import Stage1View
 from desktop.views.stage2_view import Stage2View
 from version import __version__
@@ -169,6 +170,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(_scrollable(self.data_view), "Captured Data")
         self.tabs.addTab(_scrollable(self.stage1), "1 — Baseline && Training")
         self.tabs.addTab(_scrollable(self.stage2), "2 — Run RCA Inference")
+        self.fix_view = FixView(self.state, self._settings)
+        self.tabs.addTab(_scrollable(self.fix_view), "3 — Fix Problems")
         for index in range(self.tabs.count()):
             QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self,
                       activated=partial(self.tabs.setCurrentIndex, index))
@@ -213,6 +216,7 @@ class MainWindow(QMainWindow):
             worker.requestInterruption()
             if hasattr(worker, "cancel"):
                 worker.cancel()
+        self.fix_view.shut_down()
         super().closeEvent(event)
 
     def export_diagnostics(self) -> Path | None:

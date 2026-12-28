@@ -49,9 +49,8 @@ machine it runs on. That is verifiable with two greps — see [Testing](#testing
    Event Log  5min
 ```
 
-The collector never calls the detector. The app is only a reader, which is why
-an always-on monitoring mode can be added later without changing how data is
-produced.
+The collector never calls the detector and never acts on anything. The app reads
+the same database, and writes to it only to record a fix you asked for.
 
 ### The analysis pipeline
 
@@ -64,6 +63,31 @@ produced.
 | **Topology** | Edges pruned to physically plausible subsystem pairs, so `net_recv_bps → mem_pct` cannot be inferred. |
 | **Ranking** | Multi-factor scoring: causal outflow, temporal priority, inflow, severity, PageRank. |
 | **Attribution** | Per-process deltas name the program that consumed the resource. |
+
+### Fixing a problem
+
+The **Fix Problems** tab measures the PC live, every 10 seconds while the app is
+open, and lists the programs using the most. For each it offers what fits: slow
+down, close, end, stop starting with Windows, or shut down WSL. If the causal
+analysis of the last 20 minutes supports a starting point, the list switches to
+that resource rather than the one where the trouble shows.
+
+- **Asked first.** Closing sends the same message as clicking the X. Ending a
+  program with no window says that unsaved work is lost, and defaults to no.
+- **Off limits:** anything inside the Windows folder, anything run by an
+  administrator or another account, anything that can't be identified, and
+  LocalRCA itself. This is checked again at the moment of acting.
+- **Checked afterwards.** Readings from before and 20 to 50 seconds after are
+  compared and the result is recorded, including "no change". Other programs
+  change at the same time, so one success proves little.
+- **Automatic slowing-down is off** until switched on. It covers processor and
+  disk only, skips any program used in the last five minutes, and is undone after
+  five calm minutes, on closing the app, or at the next start after a crash.
+
+A problem is called one only when it has lasted: processor at 85% or disk at 90%
+busy for 90 seconds, or under about 200 MB of memory left for five minutes. "Over
+90% of memory used" was tried first and was true 70% of the time on the
+development PC.
 
 ### Why the guardrails matter
 
@@ -337,6 +361,7 @@ src/
 ├── models/              # LSTM autoencoder
 ├── causal_inference/    # Granger-based causal engine and topology prior
 ├── reporting/           # RCA report generation
+├── remedy/              # live readings, the fixes, and whether they helped
 ├── pipeline/            # shared GUI-agnostic engine
 └── desktop/             # PySide6 application
 ```

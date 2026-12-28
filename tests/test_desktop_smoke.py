@@ -26,7 +26,7 @@ def test_main_window_boots(qtbot, monkeypatch):
 
     assert window.windowTitle().startswith("AI-Powered Root Cause Analysis")
     assert __version__ in window.windowTitle()
-    assert window.tabs.count() == 3          # Captured Data, Stage 1, Stage 2
+    assert window.tabs.count() == 4          # Captured Data, Stage 1, Stage 2, Fix Problems
     assert window.tabs.tabText(0) == "Captured Data"
     assert window.state.model_trained is False
 

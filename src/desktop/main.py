@@ -178,6 +178,7 @@ def main() -> None:
 
     window = MainWindow()
     window.show()
+    window.fix_view.start()
 
     code = app.exec()
     from desktop import workers

@@ -300,6 +300,17 @@ QPushButton:focus {{
 QPushButton#primaryAction:focus {{
     border: 2px solid {TEXT};
 }}
+/* Containers with nothing of their own to show. */
+QWidget#clear {{ background: transparent; }}
+
+/* A choice of four, one always on, so the chosen one is filled and the rest are not. */
+QPushButton#resourceButton {{ background: transparent; color: {TEXT_MUTED}; border: 1px solid {TEXT_MUTED}; }}
+QPushButton#resourceButton:hover {{ color: {TEXT}; }}
+QPushButton#resourceButton:checked {{ background: {ACCENT_DEEP}; color: {TEXT}; border-color: {ACCENT}; }}
+
+/* Buttons inside table rows, where the usual padding makes a row 50px tall. */
+QPushButton#rowButton {{ padding: 3px 12px; }}
+QPushButton#rowButton:focus {{ padding: 2px 11px; }}
 QTabBar::tab:focus {{ border: 2px solid {ACCENT}; }}
 QTableWidget:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {ACCENT}; }}
 

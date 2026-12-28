@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS collection_gaps (
     channel TEXT NOT NULL, start_ts INTEGER, end_ts INTEGER, detected_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS fixes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
+    resource TEXT, program TEXT, action TEXT NOT NULL,
+    automatic INTEGER NOT NULL DEFAULT 0, cause TEXT,
+    value_before REAL, value_after REAL, result TEXT, undo TEXT, undone_ts INTEGER
+);
 """
 
 
@@ -309,6 +315,10 @@ def purge_proc_samples(conn: sqlite3.Connection, older_than_ts: int) -> int:
 
 def purge_events(conn: sqlite3.Connection, older_than_ts: int) -> int:
     return conn.execute("DELETE FROM events WHERE ts < ?", (older_than_ts,)).rowcount
+
+
+def purge_fixes(conn: sqlite3.Connection, older_than_ts: int) -> int:
+    return conn.execute("DELETE FROM fixes WHERE ts < ?", (older_than_ts,)).rowcount
 
 
 def purge_samples(conn: sqlite3.Connection, older_than_ts: int) -> int:

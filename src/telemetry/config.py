@@ -20,6 +20,8 @@ BURST_DISK_BUSY_PCT = 80.0
 TOP_N = 15
 PROC_RETENTION_DAYS = 30
 EVENT_RETENTION_DAYS = 365
+#: What the user asked LocalRCA to do, and whether it helped.
+FIX_RETENTION_DAYS = 365
 #: Metric history. Chosen to match the event window so an incident found in
 #: the Event Log still has telemetry to explain it -- a shorter figure would
 #: leave the app listing year-old faults it can no longer analyse. At the

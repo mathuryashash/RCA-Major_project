@@ -121,6 +121,7 @@ class Collector:
         self._last_purge_mono = mono_now
         store.purge_proc_samples(self.conn, int(wall_now) - config.PROC_RETENTION_DAYS * 86400)
         store.purge_events(self.conn, int(wall_now) - config.EVENT_RETENTION_DAYS * 86400)
+        store.purge_fixes(self.conn, int(wall_now) - config.FIX_RETENTION_DAYS * 86400)
         store.purge_samples(self.conn, int(wall_now) - config.SAMPLE_RETENTION_DAYS * 86400)
         # The focus record goes early, ahead of the row carrying it: it
         # describes a person rather than the machine.

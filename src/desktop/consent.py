@@ -49,6 +49,12 @@ process samples {config.PROC_RETENTION_DAYS} days, events
 {config.FOREGROUND_APP_RETENTION_DAYS} days. Reports you generate name the
 programs that were running and are kept until you delete them.</p>
 
+<p><b>It changes nothing by itself.</b> The <b>Fix Problems</b> tab can close or
+slow down a program, stop one starting with Windows, or clear old temporary
+files, but only when you press the button. One option there lets it slow down
+background programs unasked; it is off until you turn it on. What was done, to
+which program, and whether it helped is kept {config.FIX_RETENTION_DAYS} days.</p>
+
 <p><b>One honest caveat about those limits.</b> Old data is removed by the
 collector while it runs. If you stop it — with <code>uninstall</code>, which
 keeps what was already collected — nothing expires after that, and what is on
