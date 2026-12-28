@@ -20,6 +20,7 @@ From v1.5.5 or v1.6.0 you can use **Check for updates** in the app instead.
 
 - Slowing a program down lets other programs go first. It does not lower the total processor use, so no before-and-after is claimed for it.
 - Other programs change at the same time, so one "Helped" proves little. The count over several tries says more.
+- Screen readers can read the program list, but not yet the buttons inside it.
 - What was done is kept on this PC for a year, like the readings, and removed with them.
 
 Your data, model and settings are kept.
