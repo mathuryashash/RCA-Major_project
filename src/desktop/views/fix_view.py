@@ -1,5 +1,6 @@
 """What is slowing the PC down now, and buttons that do something about it."""
 
+import logging
 import os
 import time
 from functools import partial
@@ -15,6 +16,8 @@ from remedy import actions, cause, journal
 from remedy.programs import Census, biggest, to_slow_down, windows_of
 from remedy.watch import CADENCE_S, LABELS, Meter, Watch, amount, is_short, judge
 from telemetry import config
+
+_LOGGER = logging.getLogger("desktop")
 
 #: Seconds after an action before judging it: programs take a moment to let go.
 SETTLE_S = 20
@@ -169,22 +172,34 @@ class FixView(QWidget):
         if kind in self._busy:
             return False
         self._busy.add(kind)
-        call = BackgroundCall(function)
-        # Bound methods (partial of one included): Qt runs them on this thread.
-        call.kind, call.then = kind, then
-        call.done.connect(self._on_done)
-        call.failed.connect(self._on_failed)
+
+        def work():
+            # The answer says which job it belongs to. Asking Qt with sender()
+            # gave None whenever the thread was already gone by the time this
+            # window got round to its answer, as on a slow start, and that kind
+            # of job then counted as busy for good.
+            try:
+                return kind, then, function(), None
+            except Exception as exc:  # noqa: BLE001 - shown or logged by _on_done
+                return kind, then, None, exc
+
+        call = BackgroundCall(work)
+        call.done.connect(self._on_done)        # a bound method, so it runs on this thread
         launch(call)
         return True
 
-    def _on_done(self, result) -> None:
-        call = self.sender()
-        self._busy.discard(call.kind)
-        call.then(result)
-
-    def _on_failed(self, reason: str) -> None:
-        kind = self.sender().kind
+    def _on_done(self, answer) -> None:
+        kind, then, result, problem = answer
         self._busy.discard(kind)
+        if problem is None:
+            then(result)
+        else:
+            self._on_failed(kind, problem)
+
+    def _on_failed(self, kind: str, problem: Exception) -> None:
+        reason = str(problem) or type(problem).__name__
+        if not isinstance(problem, actions.Refused):
+            _LOGGER.warning("Fix Problems: %s failed: %r", kind, problem)
         if kind in ("act", "cause"):
             self._say(reason)
             self.cause_button.setEnabled(True)

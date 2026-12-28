@@ -505,6 +505,34 @@ def test_nothing_stays_slowed_down_behind_the_users_back(qtbot, view, start, end
     assert process.nice() == psutil.NORMAL_PRIORITY_CLASS
 
 
+def test_an_answer_that_outlives_its_thread_still_arrives(qtbot, view, monkeypatch):
+    """A slow start: the work is done, and its thread gone, before the window looks."""
+    import gc
+
+    from desktop import workers
+
+    monkeypatch.setattr(view, "_read", lambda: _reading(time.monotonic()))
+    view.start()
+    deadline = time.monotonic() + 10
+    while workers.still_running() and time.monotonic() < deadline:
+        time.sleep(0.05)                                    # no events are handled meanwhile
+    workers.launch(workers.BackgroundCall(lambda: None))    # drops the finished ones
+    gc.collect()
+    qtbot.waitUntil(lambda: "first look" not in view.headline.text(), timeout=5000)
+    _idle(qtbot, view)
+
+
+def test_a_failed_job_is_said_or_logged_and_can_be_tried_again(qtbot, view, caplog):
+    def broken():
+        raise RuntimeError("no such luck")
+
+    view._background("act", broken, None)
+    _idle(qtbot, view)
+    assert "no such luck" in view.message.text() and "no such luck" in caplog.text
+    assert view._background("act", lambda: 1, lambda _: None)
+    _idle(qtbot, view)
+
+
 def test_the_history_catches_up_when_asked_twice(qtbot, view, monkeypatch):
     import threading
 
