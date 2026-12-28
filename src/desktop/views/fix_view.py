@@ -74,7 +74,8 @@ class FixView(QWidget):
             button = QPushButton(label)
             button.setCheckable(True)
             button.setObjectName("resourceButton")
-            button.clicked.connect(partial(self.show_resource, resource))
+            # Not clicked: a screen reader toggles it, which is no click to Qt.
+            button.toggled.connect(partial(self._on_picked, resource))
             self._picker.addButton(button)
             self.resource_buttons[resource] = button
             row.addWidget(button)
@@ -222,7 +223,7 @@ class FixView(QWidget):
             left = " free" if resource in ("memory", "space") else ""
             button.setText(f"{LABELS[resource]}   {amount(resource, value)}{left}")
         if begun:
-            self._resource = begun[0]
+            self._suggest(begun[0])
             QApplication.alert(self.window())           # flashes the taskbar, takes no focus
             self.find_cause()
         self._show_headline()
@@ -248,6 +249,15 @@ class FixView(QWidget):
             self._refresh_programs()            # not up to ten seconds from now
 
     # --- the programs ----------------------------------------------------------------------------
+
+    def _on_picked(self, resource: str, on: bool) -> None:
+        if on and resource != self._resource:
+            self.show_resource(resource)
+
+    def _suggest(self, resource: str) -> None:
+        """Switch the list, unless the pointer is on it and about to press something."""
+        if not self.table.underMouse():
+            self.show_resource(resource)
 
     def show_resource(self, resource: str, *_) -> None:
         self._resource = resource
@@ -292,7 +302,7 @@ class FixView(QWidget):
         self.table.setRowCount(len(rows))
         for index, (program, has_window, starts) in enumerate(rows):
             name = program.name + ("   (you are using this)" if program.in_use else "")
-            helped, checked = self._track.get((program.exe, self._resource), (0, 0))
+            helped, checked = self._track.get((program.name, self._resource), (0, 0))
             if checked:
                 name += f"\nStopping it helped {helped} of {checked} times"
             self.table.setItem(index, 0, QTableWidgetItem(name))
@@ -366,10 +376,12 @@ class FixView(QWidget):
         does = {"slow": actions.slow_down, "close": actions.close, "end": actions.end,
                 "startup": actions.stop_starting, "wsl": lambda _: actions.shut_down_wsl()}[action]
         self._say(f"Working on {program.name} …")
-        self._perform(action, program.exe, partial(does, program))
+        # By name: every script is the same python.exe, and they share no record.
+        self._perform(action, program.name, partial(does, program))
 
-    def _perform(self, action: str, exe: str, function, automatic: bool = False) -> None:
-        resource = self._resource
+    def _perform(self, action: str, name: str, function, automatic: bool = False,
+                 resource: str = "") -> None:
+        resource = resource or self._resource
         before = self._watch.average(resource)
         about = {"resource": resource, "before": before, "was": resource in self._watch.active}
         # Slowing a program down leaves total use as it was, and a startup
@@ -379,7 +391,7 @@ class FixView(QWidget):
         def work():
             done = function()
             row = journal.record(
-                resource, exe, action, automatic=automatic, cause=self._cause.metric,
+                resource, name, action, automatic=automatic, cause=self._cause.metric,
                 before=before if measurable else None, undo=done.undo,
                 result="checking" if measurable and done.finished else "")
             return done, row, about if measurable and done.finished else None
@@ -422,10 +434,9 @@ class FixView(QWidget):
         program = to_slow_down(self._programs, resource)
         if program is None or actions.gives_way(program):
             return
-        self._resource = resource
-        self.resource_buttons[resource].setChecked(True)
         self._census.describe([program])
-        self._perform("slow", program.exe, partial(actions.slow_down, program), automatic=True)
+        self._perform("slow", program.name, partial(actions.slow_down, program), automatic=True,
+                      resource=resource)
 
     def _restore_when_calm(self, reading) -> None:
         if not self._automatic:
@@ -480,7 +491,7 @@ class FixView(QWidget):
         self.cause_label.setText(found.text)
         # Fix what started it, not what it led to -- but only on evidence.
         if found.resource:
-            self.show_resource(found.resource)
+            self._suggest(found.resource)
 
     # --- the drive -------------------------------------------------------------------------------------------
 

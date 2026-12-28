@@ -553,6 +553,48 @@ def test_the_history_catches_up_when_asked_twice(qtbot, view, monkeypatch):
     qtbot.waitUntil(lambda: view.history.rowCount() == 2, timeout=5000)
 
 
+def _list_one_each(view):
+    view._shown = {r: [(Program((r,), f"{r}.exe", f"{r} hog", ""), False, False)]
+                   for r in ("cpu", "memory", "disk")}
+
+
+def test_the_list_follows_the_picker_however_it_is_picked(view):
+    """A screen reader toggles a checkable button, which Qt does not call a click."""
+    _list_one_each(view)
+    for resource in ("cpu", "disk", "memory"):
+        view.resource_buttons[resource].toggle()
+        assert view._resource == resource
+        assert view.table.item(0, 0).text() == f"{resource} hog"
+
+
+def test_a_new_shortage_moves_the_picker_along_with_the_list(view, monkeypatch):
+    monkeypatch.setattr(view, "find_cause", lambda: None)
+    _list_one_each(view)
+    now = time.monotonic()
+    for ago in range(200, -1, -10):
+        view._on_reading(_reading(now - ago, cpu_pct=99.0))
+    assert view.resource_buttons["cpu"].isChecked()
+    assert view.table.item(0, 0).text() == "cpu hog"
+
+
+def test_two_scripts_do_not_share_a_track_record(qtbot, view, start, monkeypatch):
+    monkeypatch.setattr(view, "_confirm", lambda *_: True)
+    process, _ = start()
+    view.act("end", _program(process, exe="python.exe", name="Python: backup.py"))
+    _idle(qtbot, view)
+    row = journal.recent()[0]
+    journal.finish(row["id"], 1.0, "fixed")
+    assert row["program"] == "Python: backup.py"
+
+    view._track = journal.track_record()
+    listed = [(Program((n,), "python.exe", n, ""), False, False)
+              for n in ("Python: backup.py", "Python: server.py")]
+    view._shown = dict.fromkeys(("cpu", "memory", "disk"), listed)
+    view._show_programs()
+    assert "helped 1 of 1" in view.table.item(0, 0).text()
+    assert view.table.item(1, 0).text() == "Python: server.py"
+
+
 def test_a_redrawn_list_leaves_no_working_button_for_the_old_one(qtbot, view):
     from PySide6.QtWidgets import QPushButton
 
