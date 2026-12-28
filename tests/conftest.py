@@ -15,6 +15,12 @@ import pytest
 
 os.environ["LOCALAPPDATA"] = tempfile.mkdtemp(prefix="localrca-tests-")
 
+# Qt's offscreen platform finds no fonts by itself and draws every character as
+# a wide box, so on CI the layout tests measured a window 1050px wide that is
+# 602px with the fonts people actually see.
+if sys.platform == "win32":
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["SystemRoot"]) / "Fonts"))
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 
