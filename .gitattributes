@@ -1,0 +1,2 @@
+# Run by bash, which takes a carriage return for part of the command.
+*.sh text eol=lf

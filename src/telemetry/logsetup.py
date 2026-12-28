@@ -19,7 +19,7 @@ def get_logger(name: str) -> logging.Logger:
 def log_to(path, *names: str) -> logging.Handler | None:
     """Send the named loggers to one rotating file, or None if it can't be opened."""
     try:
-        config.app_dir().mkdir(parents=True, exist_ok=True)
+        config.make_app_dir()
         handler = RotatingFileHandler(
             path, maxBytes=config.LOG_MAX_BYTES,
             backupCount=config.LOG_BACKUPS, encoding="utf-8",

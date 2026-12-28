@@ -1,12 +1,14 @@
 """What is short on this PC right now, measured live rather than from the store."""
 
 import ctypes
-import os
 import time
 from collections import deque
 from dataclasses import dataclass
 
 import psutil
+
+from telemetry import config
+from telemetry.sampler import disk_counters, system_drive
 
 try:
     import win32pdh
@@ -110,7 +112,8 @@ class Watch:
             "memory": f"Memory has run out: {amount('memory', now.available)} left.",
             "cpu": f"The processor is flat out at {now.cpu_pct:.0f}%.",
             "disk": f"The disk can't keep up: busy {now.disk_busy_pct or 0:.0f}% of the time.",
-            "space": f"The Windows drive is almost full: {amount('space', now.free_space)} left.",
+            "space": f"The {'Windows' if config.WINDOWS else 'system'} drive is almost full: "
+                     f"{amount('space', now.free_space)} left.",
         }
         return " ".join(said[r] for r in said if r in self.active)
 
@@ -159,8 +162,13 @@ def _commit_pct() -> float | None:
     return 100.0 * (1 - status.commit_available / max(status.commit_limit, 1))
 
 
-def system_drive() -> str:
-    return os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/"
+def _cpu_split() -> tuple[float, float]:
+    """Processor seconds so far: idle, and altogether."""
+    times = psutil.cpu_times()
+    # Linux counts waiting for a disk apart from idling; the processor is free then too.
+    idle = times.idle + getattr(times, "iowait", 0.0)
+    return idle, idle + times.user + times.system + sum(
+        getattr(times, name, 0.0) for name in ("nice", "irq", "softirq", "steal"))
 
 
 class Meter:
@@ -168,7 +176,8 @@ class Meter:
 
     def __init__(self):
         self._query = self._idle = None
-        self._cpu = psutil.cpu_times()
+        self._cpu = _cpu_split()
+        self._disks, self._disks_at = disk_counters(), time.monotonic()
         try:
             self._query = win32pdh.OpenQuery()
             # Windows' own counter. psutil's read_time/write_time are seconds
@@ -182,7 +191,7 @@ class Meter:
 
     def _disk_busy(self) -> float | None:
         if self._idle is None:
-            return None
+            return self._linux_disk_busy()
         try:
             win32pdh.CollectQueryData(self._query)
             idle = win32pdh.GetFormattedCounterArray(self._idle, win32pdh.PDH_FMT_DOUBLE)
@@ -191,12 +200,20 @@ class Meter:
         disks = [value for name, value in idle.items() if name != "_Total"]
         return min(100.0, max(0.0, 100.0 - min(disks))) if disks else None
 
+    def _linux_disk_busy(self) -> float | None:
+        """The busiest disk since the last look. None on macOS, which doesn't say."""
+        before, before_at = self._disks, self._disks_at
+        self._disks, self._disks_at = disk_counters(), time.monotonic()
+        busy = [now.busy_time - before[name].busy_time
+                for name, now in self._disks.items() if name in before]
+        elapsed_ms = 1000 * (self._disks_at - before_at)
+        return min(100.0, max(0.0, 100 * max(busy) / elapsed_ms)) if busy and elapsed_ms > 0 else None
+
     def _cpu_pct(self) -> float:
         """Not psutil.cpu_percent(): that remembers its last look per thread, and
         each reading is taken on a new one, so it answered 0% every time."""
-        was, self._cpu = self._cpu, psutil.cpu_times()
-        idle = self._cpu.idle - was.idle
-        total = idle + self._cpu.user - was.user + self._cpu.system - was.system
+        was, self._cpu = self._cpu, _cpu_split()
+        idle, total = self._cpu[0] - was[0], self._cpu[1] - was[1]
         return min(100.0, max(0.0, 100.0 * (1 - idle / total))) if total > 0 else 0.0
 
     def read(self) -> Reading:

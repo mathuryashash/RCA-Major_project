@@ -72,8 +72,8 @@ def asset_urls(tag: str) -> tuple[str, str]:
 
 def install_root() -> Path | None:
     """Folder holding RCA-Desktop\\ and RCA-Collector\\, or None from source."""
-    if not getattr(sys, "frozen", False):
-        return None
+    if not (getattr(sys, "frozen", False) and config.WINDOWS):
+        return None                     # the swap below is a Windows script
     root = Path(sys.executable).resolve().parent.parent
     if (root / DESKTOP_DIR).is_dir() and (root / COLLECTOR_DIR).is_dir():
         return root

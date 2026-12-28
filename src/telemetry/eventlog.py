@@ -59,6 +59,30 @@ def _allowed(record: dict[str, object]) -> bool:
     return permitted_ids is None or int(record["event_id"]) in permitted_ids
 
 
+def save_events(conn, channel: str, records: list[dict], highest: int, capture_messages: bool) -> int:
+    """Store the records and move the watermark past them, both or neither."""
+    rows = [(record["ts"], channel, record["record_id"], record["provider"], record["event_id"], record["level"],
+             redact(str(record["data"])) if capture_messages else None) for record in records]
+    conn.execute("BEGIN")
+    try:
+        conn.executemany("INSERT OR IGNORE INTO events (ts, channel, record_id, provider, event_id, level, message_redacted) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        store.set_meta(conn, watermark_key(channel), str(highest))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return len(rows)
+
+
+def readers() -> list:
+    """What reads this system's own record of faults."""
+    from . import oslog
+
+    reader = (EventLogReader if config.WINDOWS else oslog.CrashReportReader if config.MACOS
+              else oslog.JournalReader)
+    return [reader(channel) for channel in config.EVENT_CHANNELS]
+
+
 class EventLogReader:
     def __init__(self, channel: str) -> None:
         self.channel = channel
@@ -129,15 +153,4 @@ class EventLogReader:
             if seen_highest > watermark:
                 store.set_meta(conn, watermark_key(self.channel), str(seen_highest))
             return 0
-        highest = seen_highest
-        rows = [(record["ts"], self.channel, record["record_id"], record["provider"], record["event_id"], record["level"],
-                 redact(str(record["data"])) if capture_messages else None) for record in records]
-        conn.execute("BEGIN")
-        try:
-            conn.executemany("INSERT OR IGNORE INTO events (ts, channel, record_id, provider, event_id, level, message_redacted) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
-            store.set_meta(conn, watermark_key(self.channel), str(highest))
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-        return len(rows)
+        return save_events(conn, self.channel, records, seen_highest, capture_messages)

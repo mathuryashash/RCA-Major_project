@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       build:
-        description: "Also build the Windows bundle and upload it as an artifact"
+        description: "Also build the bundles and upload them as artifacts"
         type: boolean
         default: false
 
@@ -21,8 +21,8 @@ permissions:
 jobs:
   test:
     name: Lint and test (Windows, Python 3.13)
-    # The app is Windows-only (pywin32, the event log, the Uninstall key), and
-    # the locks are resolved for x86_64-pc-windows-msvc.
+    # Where the app started and where most of it is used. requirements*.lock are
+    # resolved for x86_64-pc-windows-msvc; Linux and macOS have their own below.
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -109,5 +109,110 @@ jobs:
           path: |
             dist/LocalRCA-*.zip
             dist/LocalRCA-*.zip.sha256
+          retention-days: 14
+          compression-level: 0
+
+  posix-test:
+    name: Lint and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, lock: requirements-dev.linux.lock}
+          - {os: macos-14, lock: requirements-dev.macos.lock}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: ${{ matrix.lock }}
+
+      - name: Libraries Qt needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 fonts-dejavu-core
+
+      - name: Install locked dependencies
+        run: |
+          uv venv .venv-build --python 3.13
+          uv pip sync --python .venv-build/bin/python --index-strategy unsafe-best-match --require-hashes ${{ matrix.lock }}
+
+      - name: Ruff
+        run: .venv-build/bin/python -m ruff check src tests
+
+      - name: Tests
+        run: .venv-build/bin/python -m pytest tests -q -p no:cacheprovider
+
+      - name: Pictures of the interface
+        if: always()
+        run: .venv-build/bin/python packaging/screenshots.py pictures
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: pictures
+          retention-days: 7
+
+  posix-build:
+    name: Build and try out (${{ matrix.os }})
+    needs: posix-test
+    if: github.event_name == 'workflow_dispatch' && inputs.build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest one offered: a build only runs on this glibc or newer.
+          - {os: ubuntu-22.04, name: linux-x64}
+          - {os: macos-14, name: macos-arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      # libxcb-cursor0 is what Qt fails to start without on many desktops.
+      # Present here, PyInstaller puts it in the bundle.
+      - name: Libraries Qt needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 fonts-dejavu-core
+
+      - name: Build
+        run: bash packaging/build_posix.sh
+
+      # From the file people download, so a lost link or permission shows up here.
+      - name: Try out the packaged file
+        run: |
+          mkdir unpacked
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$USER"
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+            for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+            tar -C unpacked -xzf dist/LocalRCA-*.tar.gz
+          else
+            ditto -x -k dist/LocalRCA-*.zip unpacked
+          fi
+          python3 packaging/smoke_posix.py unpacked/LocalRCA-*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: localrca-${{ matrix.name }}
+          path: |
+            dist/LocalRCA-*.tar.gz*
+            dist/LocalRCA-*.zip*
           retention-days: 14
           compression-level: 0

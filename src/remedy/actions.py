@@ -11,6 +11,7 @@ from pathlib import Path
 
 import psutil
 
+from telemetry import config
 from telemetry.logsetup import get_logger
 
 from .programs import Program, protection, windows_of
@@ -25,6 +26,10 @@ except ImportError:
 
 _LOGGER = get_logger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+#: Linux and macOS let anyone lower a program's priority, but only an
+#: administrator raise it again. What can't be undone isn't offered.
+CAN_SLOW_DOWN = config.WINDOWS
 
 #: Temporary files younger than this may still be wanted.
 TEMP_AGE_DAYS = 7
@@ -64,6 +69,8 @@ def _still_allowed(program: Program) -> list[psutil.Process]:
 
 def slow_down(program: Program) -> Done:
     """Let every other program go first for the processor and the disk."""
+    if not CAN_SLOW_DOWN:
+        raise Refused(f"Slowing a program down can't be undone on {config.OS_NAME}, so it isn't done.")
     changed = []
     for process in _still_allowed(program):
         try:
@@ -141,7 +148,8 @@ def close(program: Program, wait_s: float = 12.0) -> Done:
 
 
 def end(program: Program) -> Done:
-    """Stop it at once. Anything unsaved in it is lost."""
+    """Stop it. On Windows that is at once, and anything unsaved is lost. Linux
+    and macOS tell it to stop, and a program may tidy up first."""
     processes = _still_allowed(program)
     for process in reversed(processes):             # helpers first, so none is restarted
         try:
@@ -149,7 +157,7 @@ def end(program: Program) -> Done:
         except psutil.NoSuchProcess:
             continue
         except (psutil.Error, OSError) as exc:
-            raise Refused(f"Windows would not end {program.name} ({type(exc).__name__}).") from exc
+            raise Refused(f"{config.OS_NAME} would not end {program.name} ({type(exc).__name__}).") from exc
     if not _wait_gone(processes, 8.0):
         return Done(f"{program.name} has not stopped yet.", finished=False)
     return Done(f"{program.name} was ended.")
@@ -251,6 +259,8 @@ def undo(record: str) -> str:
 def temp_folder() -> Path | None:
     """This user's temporary folder, or None if the setting points anywhere else.
 
+    Always None on Linux and macOS, which clear theirs out by themselves.
+
     Everything old inside it gets deleted, so a TEMP pointed at the
     root of a drive, or at the user's own profile, must never be believed.
     """
@@ -314,3 +324,12 @@ def clear_temp_files(folder: Path | None = None, now: float | None = None) -> Do
     if not count:
         raise Refused("There were no old temporary files to clear.")
     return Done(f"Cleared {count} old temporary item{'s' if count != 1 else ''}, {freed / 1e6:,.0f} MB.")
+
+
+def open_storage_settings() -> None:
+    """The system's own page on what is filling the drive. Linux has no common one."""
+    if config.WINDOWS:
+        os.startfile("ms-settings:storagesense")
+    elif config.MACOS:
+        subprocess.Popen(["open", "x-apple.systempreferences:com.apple.settings.Storage"],
+                         env=config.system_env())

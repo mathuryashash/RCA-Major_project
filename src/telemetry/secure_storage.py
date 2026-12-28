@@ -16,6 +16,9 @@ NTFS volume and is absent on Windows Home for some editions):
   which is logged, not raised -- collection must not fail to start because
   encryption could not be enabled.
 
+Linux and macOS have neither. There the data folder is closed to every other
+account, and encryption is left to the disk (LUKS, FileVault).
+
 Neither mechanism protects against an attacker with an unlocked, logged-in
 session as the same user -- that boundary is Windows login itself, which
 this application does not attempt to strengthen.
@@ -23,9 +26,12 @@ this application does not attempt to strengthen.
 
 from __future__ import annotations
 
+import logging
+import os
 import subprocess
 from pathlib import Path
 
+from . import config
 from .logsetup import get_logger
 
 _LOGGER = get_logger(__name__)
@@ -71,7 +77,8 @@ def _warn_plaintext_fallback_once() -> None:
     global _warned_plaintext_fallback
     if not _warned_plaintext_fallback:
         _warned_plaintext_fallback = True
-        _LOGGER.warning(
+        _LOGGER.log(
+            logging.WARNING if config.WINDOWS else logging.INFO,        # expected elsewhere
             "DPAPI is unavailable on this machine (non-Windows, or pywin32 "
             "missing); the trained model artifact will be saved unencrypted. "
             "Every subsequent save this process makes is also plaintext."
@@ -110,7 +117,10 @@ def save_encrypted(path: str | Path, data: bytes) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(encrypt_bytes(data))
+    # Private from the first byte, wherever the file is being saved.
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600),
+              "wb") as handle:
+        handle.write(encrypt_bytes(data))
     tmp.replace(path)
 
 
@@ -137,6 +147,17 @@ def is_encrypted(path: str | Path) -> bool:
         return False
 
 
+def protection_note(path: str | Path) -> str:
+    """What stands between this file and somebody else, in a sentence."""
+    if is_encrypted(path):
+        return "Encrypted by Windows (EFS)"
+    accounts, disk = (("Windows accounts", "BitLocker or device encryption is on") if config.WINDOWS
+                      else ("accounts", "FileVault is on") if config.MACOS
+                      else ("accounts", "the disk is encrypted (LUKS)"))
+    return (f"Not encrypted. Other {accounts} can't open it, but someone with "
+            f"the disk could, unless {disk}.")
+
+
 def enable_folder_encryption(folder: str | Path, timeout_s: float = 30.0) -> bool:
     """Best-effort: turn on Windows EFS for every file in ``folder``.
 
@@ -146,6 +167,8 @@ def enable_folder_encryption(folder: str | Path, timeout_s: float = 30.0) -> boo
     losing the feature is acceptable, losing the application is not.
     """
     folder = Path(folder)
+    if not config.WINDOWS:
+        return False                    # config.make_app_dir has closed the folder already
     if edition_lacks_efs():
         # One line, not cipher.exe's whole listing at every start.
         _LOGGER.info("This Windows edition has no folder encryption (EFS); the database "

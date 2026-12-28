@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
         self.diagnostics_button = QPushButton("Export diagnostics…")
         self.diagnostics_button.setObjectName("diagnosticsButton")
         self.diagnostics_button.setToolTip(
-            "Save a zip of logs, app/Windows version and collection health "
+            "Save a zip of logs, app/system version and collection health "
             "to attach to a bug report. Contains no collected telemetry, no "
             "database and no model; your username is redacted. Nothing is "
             "sent anywhere."
@@ -249,7 +249,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self, "Export diagnostics",
             f"Saved to:\n{path}\n\n"
-            "Includes logs, app and Windows version, and collection health "
+            "Includes logs, app and system version, and collection health "
             "counts, with your username redacted. It does not include any "
             "collected telemetry, the database or the trained model. Nothing "
             "has been sent — attach the file to a bug report if you choose.")

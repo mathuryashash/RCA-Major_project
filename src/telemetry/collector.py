@@ -4,7 +4,7 @@ import ctypes
 import time
 
 from . import config, sampler, store
-from .eventlog import EventLogReader
+from .eventlog import readers
 from .logsetup import get_logger
 from .rates import CounterTracker
 from .sampler import ProcessSampler
@@ -23,10 +23,25 @@ def grant_consent(conn) -> None:
     store.set_meta(conn, "consent_granted_at", str(int(time.time())))
 
 
+def _lock_file() -> bool:
+    """A lock the system drops by itself when this process ends, however it ends."""
+    global _MUTEX_HANDLE
+    import fcntl
+
+    handle = open(config.make_app_dir() / "collector.lock", "w")  # noqa: SIM115 - held for life
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return False
+    _MUTEX_HANDLE = handle
+    return True
+
+
 def acquire_singleton() -> bool:
     global _MUTEX_HANDLE
-    if not hasattr(ctypes, "windll"):
-        return True
+    if not config.WINDOWS:
+        return _lock_file()
     _MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(None, True, config.MUTEX_NAME)
     return bool(_MUTEX_HANDLE) and ctypes.windll.kernel32.GetLastError() != _ERROR_ALREADY_EXISTS
 
@@ -49,7 +64,7 @@ class Collector:
         # falls whenever the machine is on battery -- which is the reading.
         self._tracker = CounterTracker(signed={"swap_used_bytes", "battery_pct_counter"})
         self._processes = ProcessSampler()
-        self._readers = [EventLogReader(channel) for channel in config.EVENT_CHANNELS]
+        self._readers = readers()
         self._last_system_mono = self._last_process_mono = self._last_event_mono = self._last_purge_mono = None
         self._newest_ts = conn.execute("SELECT MAX(ts) FROM samples").fetchone()[0] or 0
         self._clock_behind_since: float | None = None

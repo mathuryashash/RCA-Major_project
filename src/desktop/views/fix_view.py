@@ -1,7 +1,6 @@
 """What is slowing the PC down now, and buttons that do something about it."""
 
 import logging
-import os
 import time
 from functools import partial
 
@@ -95,8 +94,11 @@ class FixView(QWidget):
         self.space_label.setWordWrap(True)
         self.temp_button = QPushButton("Clear old temporary files")
         self.temp_button.clicked.connect(self._clear_temp)
-        self.storage_button = QPushButton("Open Windows' storage settings")
-        self.storage_button.clicked.connect(self._open_storage)
+        self.temp_button.setVisible(config.WINDOWS)
+        self.storage_button = QPushButton(
+            f"Open {config.OS_NAME}{"'" if config.WINDOWS else "'s"} storage settings")
+        self.storage_button.setVisible(not config.LINUX)
+        self.storage_button.clicked.connect(lambda: actions.open_storage_settings())
         space.addWidget(self.space_label, stretch=1)
         space.addWidget(self.temp_button)
         space.addWidget(self.storage_button)
@@ -114,6 +116,7 @@ class FixView(QWidget):
         self.automatic.setChecked(bool(
             settings is not None and settings.value("automatic_slow_down", False, type=bool)))
         self.automatic.toggled.connect(self._on_automatic_toggled)
+        self.automatic.setVisible(actions.CAN_SLOW_DOWN)
         layout.addWidget(self.automatic)
 
         done = QGroupBox("What was done")
@@ -264,7 +267,12 @@ class FixView(QWidget):
         self.resource_buttons[resource].setChecked(True)
         self.table.setVisible(resource != "space")
         self.space_row.setVisible(resource == "space")
-        if resource == "space":
+        if resource == "space" and not config.WINDOWS:
+            self.space_label.setText(
+                f"LocalRCA can't free space on {config.OS_NAME}. "
+                + ("The storage settings show what is taking it." if config.MACOS
+                   else "Your file manager or a disk usage tool shows what is taking it."))
+        elif resource == "space":
             self._background("temp", self._measure_temp, self._on_temp_measured)
         self._show_programs()
 
@@ -325,7 +333,7 @@ class FixView(QWidget):
         if program.is_wsl:
             offered.append(("Shut down", "wsl"))
         else:
-            if self._resource in ("cpu", "disk"):
+            if self._resource in ("cpu", "disk") and actions.CAN_SLOW_DOWN:
                 offered.append(("Slow down", "slow"))
             offered.append(("Close", "close") if has_window else ("End", "end"))
             if starts:
@@ -345,7 +353,9 @@ class FixView(QWidget):
         "close": ("Close {name}?", "It is asked to close as if you had clicked its X, so it can "
                                    "offer to save your work."),
         "end": ("End {name}?", "It has no window, so it can't be asked nicely. It stops at once, "
-                               "and anything it has not saved is lost."),
+                               "and anything it has not saved is lost." if config.WINDOWS else
+                               "It is told to stop, and may not ask first. "
+                               "Anything it has not saved can be lost."),
         "wsl": ("Shut down Linux (WSL)?", "Docker and every Linux program stop at once, and "
                                           "anything they have not saved is lost."),
     }
@@ -424,7 +434,7 @@ class FixView(QWidget):
     # --- by itself, only when switched on ---------------------------------------------------------------
 
     def _wants_automatic(self) -> bool:
-        return (self.automatic.isChecked() and len(self._automatic) < MAX_AUTOMATIC
+        return (actions.CAN_SLOW_DOWN and self.automatic.isChecked() and len(self._automatic) < MAX_AUTOMATIC
                 and any(r in self._watch.active for r in ("cpu", "disk")))
 
     def _maybe_slow_down(self) -> None:
@@ -514,10 +524,6 @@ class FixView(QWidget):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer == QMessageBox.Yes and not self._still_working():
             self._perform("temp", "", actions.clear_temp_files)
-
-    @staticmethod
-    def _open_storage() -> None:
-        os.startfile("ms-settings:storagesense")
 
     # --- the history ----------------------------------------------------------------------------------------
 

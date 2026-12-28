@@ -117,8 +117,9 @@ def main(argv: list[str] | None = None) -> int:
         count = store.sample_count(conn)
         print(f"consent: {'granted' if consent_granted(conn) else 'NOT GRANTED'}")
         switched_off = schedule.startup_switched_off()
+        where = "in Windows' Startup apps" if config.WINDOWS else "in systemd"
         print(f"scheduled: {schedule.is_registered()}"
-              + (" (but switched off in Windows' Startup apps, so it will not start at logon)"
+              + (f" (but switched off {where}, so it will not start at logon)"
                  if switched_off else ""))
         print(f"samples: {count} (~{count * config.SYSTEM_CADENCE_S / 86400:.2f} days)")
         return 0
@@ -156,7 +157,8 @@ def main(argv: list[str] | None = None) -> int:
         if listed:
             print("Listed in Add/Remove Programs as 'LocalRCA'.")
         if searchable:
-            print("Added to the Start menu — search for 'LocalRCA'.")
+            print(f"Added to the {'Start' if config.WINDOWS else 'applications'} menu — "
+                  "search for 'LocalRCA'.")
         return 0
     if not acquire_singleton():
         print("Another collector is already running; this instance will exit.", file=sys.stderr)

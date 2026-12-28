@@ -1,11 +1,15 @@
 """Which programs are running, what each is using, and which are off limits."""
 
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from functools import cache
 
 import psutil
+
+from telemetry import config
+from telemetry.sampler import HAS_PROCESS_IO
 
 try:
     import win32api
@@ -15,11 +19,20 @@ except ImportError:
     win32api = win32gui = win32process = None
 
 #: Never offered, whoever owns them and wherever they live.
-_OURS = {"rca-desktop.exe", "rca-collector.exe"}
+_OURS = {"rca-desktop.exe", "rca-collector.exe", "rca-desktop", "rca-collector", "localrca"}
 #: WSL's virtual machine. It can't be closed as a program, only shut down.
 WSL = {"vmmem", "vmmemwsl"}
 #: Programs that run other people's scripts, where the name alone says nothing.
-_INTERPRETERS = {"python.exe", "pythonw.exe", "node.exe", "java.exe", "javaw.exe", "ruby.exe"}
+_INTERPRETER = re.compile(r"(pythonw?|node|javaw?|ruby)[\d.]*(\.exe)?$", re.IGNORECASE)
+#: Linux: run as the user, live beside ordinary programs, and take the desktop,
+#: the sound or the login down with them.
+_SESSION = re.compile(
+    r"(gnome-(shell|session|keyring).*|gsd-.*|plasmashell|kwin.*|ksmserver|kded\d*|startplasma.*|"
+    r"xfce4-(session|panel)|xfwm4|cinnamon.*|mate-session|marco|lxqt-session|lxsession|openbox|i3|"
+    r"sway|hyprland|labwc|wayfire|weston|xorg|xwayland|systemd.*|dbus.*|at-spi.*|pipewire.*|"
+    r"wireplumber|pulseaudio|xdg-.*|gvfs.*|ibus.*|fcitx.*|polkit.*|ssh-agent|gpg-agent|sshd.*|"
+    r"login|gdm.*|sddm.*|lightdm.*|\(sd-pam\))$", re.IGNORECASE)
+_MACOS_OWN = ("/System/", "/Library/Apple/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/bin/", "/sbin/")
 
 
 @dataclass
@@ -73,6 +86,8 @@ def foreground_pid() -> int | None:
 
 def _friendly_name(path: str, exe: str) -> str:
     """The name the program gives itself, as Task Manager shows it."""
+    if win32api is None:
+        return exe
     try:
         language, page = win32api.GetFileVersionInfo(path, "\\VarFileInfo\\Translation")[0]
         name = win32api.GetFileVersionInfo(
@@ -106,6 +121,22 @@ def _me() -> tuple[int, frozenset[int], str]:
     return me.pid, frozenset(parent.pid for parent in me.parents()), me.username().lower()
 
 
+def _keeps_the_session(exe: str, path: str, pids: set[int]) -> str:
+    """Linux and macOS: why ending this would hurt more than one program, or ""."""
+    if config.MACOS:
+        return "part of macOS" if path.startswith(_MACOS_OWN) else ""
+    if _SESSION.match(exe):
+        return "the desktop needs it"
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cgroup", encoding="utf-8") as handle:
+                if re.search(r"/(session\.slice|init\.scope)(/|$)", handle.read(), re.MULTILINE):
+                    return "the desktop needs it"
+        except OSError:
+            continue                        # gone since, or no /proc
+    return ""
+
+
 def protection(exe: str, path: str, owner: str | None, pids: set[int]) -> str:
     """Why this program must be left alone, or "" if it may be offered.
 
@@ -119,8 +150,15 @@ def protection(exe: str, path: str, owner: str | None, pids: set[int]) -> str:
         return "LocalRCA was started from it"
     if exe.lower() in WSL:
         return ""
+    if not config.WINDOWS:
+        if my_user == "root":
+            return "LocalRCA is running as root"
+        if owner is None or owner.lower() != my_user:
+            return "it runs as an administrator or another account"
     if not path:
-        return "Windows won't say what it is"
+        return f"{config.OS_NAME} won't say what it is"
+    if not config.WINDOWS:
+        return _keeps_the_session(exe, path, pids)
     windows = os.environ.get("SystemRoot", r"C:\Windows")
     if os.path.normcase(path).startswith(os.path.normcase(windows) + os.sep):
         return "part of Windows"
@@ -149,11 +187,29 @@ class Census:
             path, owner = "", None
             try:
                 path = process.exe() or ""
-                owner = process.username()
             except Exception:  # noqa: BLE001 - see ProcessSampler: psutil raises MemoryError here
+                pass
+            try:
+                owner = process.username()
+            except Exception:  # noqa: BLE001 - the same
                 pass
             self._known[key] = (path, owner)
         return self._known[key]
+
+    def _family(self, process, name: str) -> str:
+        """The name a program's processes have in common.
+
+        On Windows that is the file name. Elsewhere a browser's helpers each
+        call themselves something else ("Isolated Web Co"), but share a file on
+        Linux and an app folder on macOS.
+        """
+        if config.WINDOWS:
+            return name
+        path, _ = self._identify(process, (process.pid, process.create_time()))
+        if config.MACOS:
+            inside = re.search(r"/([^/]+)\.app/", path)
+            return inside.group(1) if inside else name
+        return os.path.basename(path) or name
 
     def take(self, settle_s: float = 3.0) -> list[Program]:
         """Every program, biggest first in no particular resource."""
@@ -206,16 +262,17 @@ class Census:
         rows, seen = {}, {}
         for process in psutil.process_iter():
             try:
-                info = process.as_dict(["name", "cpu_times", "memory_info", "io_counters"])
-                times, memory, io = info["cpu_times"], info["memory_info"], info["io_counters"]
+                info = process.as_dict(
+                    ["name", "cpu_times", "memory_info"] + ["io_counters"] * HAS_PROCESS_IO)
+                times, memory, io = info["cpu_times"], info["memory_info"], info.get("io_counters")
                 if process.pid <= 4 or times is None or memory is None or not info["name"]:
                     continue
                 cpu = times.user + times.system
                 moved = io.read_bytes + io.write_bytes if io else 0
                 # The smaller of what is resident and what is its own: resident
                 # alone counts pages Chrome's forty processes share forty times.
-                own = min(memory.rss, getattr(memory, "private", memory.rss))
-                rows[process.pid] = (process, info["name"], own, cpu, moved)
+                own = min(memory.rss, getattr(memory, "private", memory.rss - getattr(memory, "shared", 0)))
+                rows[process.pid] = (process, self._family(process, info["name"]), own, cpu, moved)
                 seen[(process.pid, process.create_time())] = (cpu, moved)
             except Exception:  # noqa: BLE001 - one unreadable process costs that process only
                 continue
@@ -231,7 +288,7 @@ class Census:
             if program.path not in self._names:
                 self._names[program.path] = _friendly_name(program.path, program.exe)
             program.name = self._names[program.path]
-            if program.exe.lower() in _INTERPRETERS and (script := _script(program.processes[0])):
+            if _INTERPRETER.match(program.exe) and (script := _script(program.processes[0])):
                 program.name = f"{program.name}: {script}"
         return programs
 

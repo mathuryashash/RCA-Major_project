@@ -1,7 +1,13 @@
 """Configuration constants for the telemetry collector."""
 
 import os
+import sys
 from pathlib import Path
+
+WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
+LINUX = sys.platform.startswith("linux")
+OS_NAME = "Windows" if WINDOWS else "macOS" if MACOS else "Linux"
 
 SCHEMA_VERSION = 1
 SYSTEM_CADENCE_S = 30
@@ -38,7 +44,12 @@ SAMPLE_RETENTION_DAYS = 365
 #: -- it is not in MODELLED_COLUMNS -- so expiring it costs display context
 #: for old incidents and no accuracy at all.
 FOREGROUND_APP_RETENTION_DAYS = 30
-EVENT_CHANNELS = ("System", "Application")
+EVENT_CHANNELS = (("System", "Application") if WINDOWS
+                  else ("crash reports",) if MACOS else ("journal",))
+#: The faults oslog.py recognises on Linux and macOS, which have no event
+#: numbers of their own. Every one of them is a failure.
+NATIVE_FAULTS = {"Program crash": 1, "Out of memory": 2, "Disk error": 3,
+                 "Hardware error": 4, "Kernel panic": 5}
 # Only these event families are retained. The collector advances its watermark
 # across every event, but discards all non-allowlisted records before storage.
 EVENT_ALLOWLIST: dict[str, set[int] | None] = {
@@ -63,8 +74,45 @@ def gap_threshold_s() -> float:
 
 
 def app_dir() -> Path:
+    # Honoured everywhere, so tests and sandboxes work the same on every system.
     local_app_data = os.environ.get("LOCALAPPDATA")
-    return Path(local_app_data) / "RCA" if local_app_data else Path.home() / ".rca"
+    if local_app_data:
+        return Path(local_app_data) / "RCA"
+    if MACOS:
+        return Path.home() / "Library" / "Application Support" / "RCA"
+    if LINUX:
+        base = Path(os.environ.get("XDG_DATA_HOME") or "")
+        return (base if base.is_absolute() else Path.home() / ".local" / "share") / "RCA"
+    return Path.home() / ".rca"
+
+
+def make_app_dir() -> Path:
+    """Create the data folder, readable by this account only.
+
+    Windows profiles are private already. A home folder on Linux often is not:
+    several distributions let every account read each other's.
+    """
+    folder = app_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        folder.chmod(0o700)
+    return folder
+
+
+def system_env() -> dict[str, str]:
+    """The environment for starting a program that is not ours.
+
+    A packaged build on Linux and macOS points the library path at its own
+    folder. Handed on, journalctl or systemctl would load our copies of the
+    system's libraries and fail to start.
+    """
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+            env.pop(name, None)
+            if original := env.pop(name + "_ORIG", None):
+                env[name] = original
+    return env
 
 
 def db_path() -> Path:

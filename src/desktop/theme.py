@@ -40,7 +40,7 @@ DARK_QSS = f"""
 QMainWindow, QWidget {{
     background-color: {BG};
     color: {TEXT};
-    font-family: "Segoe UI", "Inter", sans-serif;
+    font-family: "Segoe UI", "Inter", "Helvetica Neue", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
     font-size: 11pt;
 }}
 
@@ -222,7 +222,7 @@ QPlainTextEdit {{
     color: {TEXT_MUTED};
     border: 1px solid {BORDER};
     border-radius: {RADIUS};
-    font-family: "Cascadia Mono", Consolas, monospace;
+    font-family: "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace;
     font-size: 10pt;
     padding: 6px;
 }}

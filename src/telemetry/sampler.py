@@ -6,6 +6,7 @@ from ctypes import wintypes
 
 import psutil
 
+from . import config
 from .logsetup import get_logger
 
 SAMPLE_COLUMNS = (
@@ -127,21 +128,58 @@ def foreground_app() -> str | None:
         return None
 
 
+def system_drive() -> str:
+    """The drive whose free space matters."""
+    if config.WINDOWS:
+        return os.environ.get("SystemDrive", "C:") + "\\"
+    # On a Mac "/" is a small sealed volume that is always nearly empty.
+    data = "/System/Volumes/Data"
+    return data if config.MACOS and os.path.isdir(data) else "/"
+
+
+def disk_counters() -> dict:
+    """Linux: counters of the real disks, by name. {} where that can't be told.
+
+    psutil's own total also adds the layers on top of a disk. With encryption
+    or LVM, one write then counts two or three times.
+    """
+    if not config.LINUX:
+        return {}
+    return {name: disk for name, disk in (psutil.disk_io_counters(perdisk=True) or {}).items()
+            if os.path.exists(f"/sys/block/{name}/device")}
+
+
+def _disk_totals() -> tuple[float, float, float]:
+    """Bytes read, bytes written, and milliseconds spent busy, since the start."""
+    if disks := disk_counters().values():
+        return (float(sum(d.read_bytes for d in disks)), float(sum(d.write_bytes for d in disks)),
+                float(sum(d.busy_time for d in disks)))
+    disk = psutil.disk_io_counters()
+    if not disk:
+        return 0.0, 0.0, 0.0
+    return float(disk.read_bytes), float(disk.write_bytes), float(disk.read_time + disk.write_time)
+
+
+def _plugged_in(battery) -> bool:
+    # Linux says neither "charging" nor "discharging" for a battery held below
+    # full by a charge limit. That only happens on mains.
+    return battery.power_plugged is None or bool(battery.power_plugged)
+
+
 def sample_system_raw() -> dict[str, dict[str, object]]:
     vm, swap, cpu_times = psutil.virtual_memory(), psutil.swap_memory(), psutil.cpu_times()
-    disk, network = psutil.disk_io_counters(), psutil.net_io_counters()
+    (disk_read, disk_written, disk_busy), network = _disk_totals(), psutil.net_io_counters()
     per_core = psutil.cpu_percent(percpu=True)
     try:
         frequency = psutil.cpu_freq()
-    except (OSError, NotImplementedError):
+    except (OSError, NotImplementedError, RuntimeError):
         frequency = None
     try:
         battery = psutil.sensors_battery()
     except (OSError, NotImplementedError):
         battery = None
     try:
-        drive = os.environ.get("SystemDrive", "C:") + "\\"
-        free_percent = 100.0 - psutil.disk_usage(drive).percent
+        free_percent = 100.0 - psutil.disk_usage(system_drive()).percent
     except OSError:
         free_percent = None
     gauges = {
@@ -152,15 +190,13 @@ def sample_system_raw() -> dict[str, dict[str, object]]:
         "mem_used_bytes": vm.used, "swap_pct": swap.percent, "swap_used_bytes": swap.used,
         "disk_free_pct": free_percent, "process_count": len(psutil.pids()),
         "battery_pct": battery.percent if battery else None,
-        "power_plugged": int(battery.power_plugged) if battery else None,
-        "on_battery": int(not battery.power_plugged) if battery else None,
+        "power_plugged": int(_plugged_in(battery)) if battery else None,
+        "on_battery": int(not _plugged_in(battery)) if battery else None,
         "user_idle_sec": user_idle_sec(), "foreground_app": foreground_app(),
     }
     return {"gauges": gauges, "counters": {
         "cpu_busy_s": cpu_times.user + cpu_times.system,
-        "disk_read_bytes": float(disk.read_bytes) if disk else 0.0,
-        "disk_write_bytes": float(disk.write_bytes) if disk else 0.0,
-        "disk_busy_ms": float(disk.read_time + disk.write_time) if disk else 0.0,
+        "disk_read_bytes": disk_read, "disk_write_bytes": disk_written, "disk_busy_ms": disk_busy,
         "net_sent_bytes": float(network.bytes_sent) if network else 0.0,
         "net_recv_bytes": float(network.bytes_recv) if network else 0.0,
         "swap_used_bytes": float(swap.used),
@@ -206,6 +242,11 @@ def build_sample_row(raw: dict, elapsed_ms: int | None, deltas: dict[str, float 
     }
 
 
+#: psutil has no per-program disk counters on a Mac, and asking for one it does
+#: not have fails for every program rather than leaving that one out.
+HAS_PROCESS_IO = hasattr(psutil.Process, "io_counters")
+
+
 class ProcessSampler:
     """Sample the union of the largest CPU and RSS processes safely."""
 
@@ -227,14 +268,15 @@ class ProcessSampler:
         for process in psutil.process_iter():
             try:
                 info = process.as_dict(
-                    ["name", "create_time", "cpu_times", "memory_info", "io_counters"]
+                    ["name", "create_time", "cpu_times", "memory_info"]
+                    + ["io_counters"] * HAS_PROCESS_IO
                 )
                 times, memory = info["cpu_times"], info["memory_info"]
                 if times is None or memory is None or info["create_time"] is None:
                     continue
                 key = (process.pid, info["create_time"])
                 cpu_time = times.user + times.system
-                io = info["io_counters"]
+                io = info.get("io_counters")
                 read, write = (io.read_bytes, io.write_bytes) if io else (0, 0)
                 current[key] = (cpu_time, read, write)
                 if not has_baseline:

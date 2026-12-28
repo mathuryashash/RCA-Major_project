@@ -155,6 +155,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path == config.db_path():
+        config.make_app_dir()
     try:
         return _open(path)
     except sqlite3.Error as error:

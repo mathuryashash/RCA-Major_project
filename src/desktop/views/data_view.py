@@ -172,13 +172,14 @@ class DataView(QWidget):
         # Windows can switch a startup entry off from Task Manager without
         # telling the app. Collection then ends at the next restart, for good.
         self.startup_notice = QLabel(
-            "\U0001F534 Recording stops at every restart: LocalRCA is switched off under "
-            "Startup apps in Task Manager."
+            "\U0001F534 Recording stops at every restart: LocalRCA is switched off "
+            + ("under Startup apps in Task Manager." if config.WINDOWS else "in systemd.")
         )
         self.startup_notice.setObjectName("warningBanner")
         self.startup_notice.setWordWrap(True)
-        self.startup_button = QPushButton("Start with Windows")
-        self.startup_button.setAccessibleName("Turn LocalRCA's Windows startup entry back on")
+        self.startup_button = QPushButton("Start with Windows" if config.WINDOWS else "Start at login")
+        self.startup_button.setAccessibleName(
+            f"Turn LocalRCA's {config.OS_NAME} startup entry back on")
         self.startup_button.clicked.connect(self._switch_startup_on)
         startup_row = QHBoxLayout()
         startup_row.addWidget(self.startup_notice, stretch=1)
@@ -193,10 +194,11 @@ class DataView(QWidget):
         for key, caption in (
             ("samples", "System samples (every 30s)"),
             ("proc_samples", "Process samples (every 5min)"),
-            ("events", "Windows Event Log entries"),
+            ("events", "Windows Event Log entries" if config.WINDOWS
+             else f"Crashes and faults {config.OS_NAME} recorded"),
             ("coverage", "Coverage of that span"),
             ("sampling_gaps", "Breaks in collection"),
-            ("gaps", "Event Log coverage gaps"),
+            ("gaps", "Event Log coverage gaps" if config.WINDOWS else "Gaps in those records"),
             ("span", "Collecting since"),
             ("size", "Size on disk"),
             ("retention", "Kept for"),
@@ -333,8 +335,9 @@ class DataView(QWidget):
             return
         if not updater.can_self_update():
             self._set_update_text(
-                f"This copy can't update itself (it isn't an installed build). "
-                f"Download {tag} from {updates.RELEASES_PAGE}")
+                ("This copy can't update itself (it isn't an installed build). " if config.WINDOWS
+                 else f"LocalRCA can't replace itself on {config.OS_NAME} yet. ")
+                + f"Download {tag} from {updates.RELEASES_PAGE}")
             return
 
         answer = QMessageBox.question(
@@ -696,7 +699,9 @@ class DataView(QWidget):
         else:
             self.startup_notice.setText(
                 "Windows did not accept the change. Open Task Manager, choose Startup apps, "
-                "and enable rca-collector there."
+                "and enable rca-collector there." if config.WINDOWS else
+                "systemd did not accept the change. Run: "
+                "systemctl --user enable localrca-collector.service"
             )
 
     def _on_timer(self):
@@ -804,11 +809,7 @@ class DataView(QWidget):
             f"foreground app {config.FOREGROUND_APP_RETENTION_DAYS} days"
         )
         self.labels["path"].setText(str(summary["path"]))
-        self.labels["protection"].setText(
-            "Encrypted by Windows (EFS)" if secure_storage.is_encrypted(summary["path"])
-            else "Not encrypted. Other Windows accounts can't open it, but someone with "
-                 "the disk could, unless BitLocker or device encryption is on."
-        )
+        self.labels["protection"].setText(secure_storage.protection_note(summary["path"]))
         if summary["first_ts"] is not None:
             hours = (summary["last_ts"] - summary["first_ts"]).total_seconds() / 3600
             self.labels["span"].setText(

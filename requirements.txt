@@ -13,7 +13,9 @@
 # 2.6 GB of NVIDIA DLLs into the PyInstaller bundle and took the release zip
 # from 272 MB to 1.99 GB. packaging/hooks/hook-torch.py is written for 2.12.
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.12.0+cpu
+torch==2.12.0+cpu; sys_platform != "darwin"
+# The Mac wheels have no CUDA in them, so there is no separate CPU build.
+torch==2.12.0; sys_platform == "darwin"
 # Imported lazily by torch.utils._pytree; declared as a hidden import in
 # packaging/rca_desktop.spec. See packaging/excludes.txt.
 optree==0.18.0

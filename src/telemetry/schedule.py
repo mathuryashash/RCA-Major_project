@@ -46,7 +46,9 @@ def _source_launcher() -> Path:
 
 
 #: PyInstaller ships the collector as its own executable beside the GUI.
-COLLECTOR_EXE = "RCA-Collector.exe"
+_SUFFIX = ".exe" if config.WINDOWS else ""
+COLLECTOR_EXE = "RCA-Collector" + _SUFFIX
+DESKTOP_EXE = "RCA-Desktop" + _SUFFIX
 
 #: How many times the supervisor will restart a collector that stopped without
 #: being asked to. With the backoff below this spans a little over an hour --
@@ -97,6 +99,7 @@ def collector_executable() -> Path | None:
     for candidate in (
         here / COLLECTOR_EXE,                           # same folder
         here.parent / "RCA-Collector" / COLLECTOR_EXE,  # sibling dist folder
+        here.parent / "Resources" / "RCA-Collector" / COLLECTOR_EXE,    # inside LocalRCA.app
     ):
         if candidate.exists():
             return candidate
@@ -176,7 +179,7 @@ def desktop_executable() -> Path | None:
     collector = collector_executable()
     if collector is None:
         return None
-    candidate = collector.parent.parent / "RCA-Desktop" / "RCA-Desktop.exe"
+    candidate = collector.parent.parent / "RCA-Desktop" / DESKTOP_EXE
     return candidate if candidate.exists() else None
 
 
@@ -601,3 +604,15 @@ def start_now(command: str | None = None) -> bool:
     except OSError:
         return False
     return True
+
+
+if not config.WINDOWS:
+    # systemd and launchd restart a crashed recorder themselves, so none of the
+    # supervisor above applies there. The names are the same for every caller,
+    # including the functions above that use them.
+    from .schedule_posix import (  # noqa: E402, F401, F811
+        create_start_menu_shortcut, ensure_supervised, is_registered, register,
+        register_uninstall_entry, remove_start_menu_shortcut, remove_uninstall_entry,
+        restart_collection, resume_collection, start_menu_shortcut_exists, start_now,
+        startup_dir, startup_switched_off, switch_startup_on, unregister,
+    )

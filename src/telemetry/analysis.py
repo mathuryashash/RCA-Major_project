@@ -32,7 +32,7 @@ BAD_EVENT_IDS = {
 #: hardware error as benign. The other unfiltered providers
 #: (WindowsUpdateClient, MsiInstaller) are deliberately NOT here: they are
 #: change events, the laptop analogue of a deployment, not failures.
-BAD_EVENT_PROVIDERS = {"Microsoft-Windows-WHEA-Logger"}
+BAD_EVENT_PROVIDERS = {"Microsoft-Windows-WHEA-Logger", *config.NATIVE_FAULTS}
 
 
 #: What each modelled column is called in the interface and in reports.
@@ -61,6 +61,13 @@ def local_time(moment, fmt: str = "%Y-%m-%d %H:%M") -> str:
     if stamp.tzinfo is None:
         stamp = stamp.tz_localize("UTC")
     return stamp.floor("us").to_pydatetime().astimezone().strftime(fmt)
+
+
+def event_name(provider, event_id) -> str:
+    """"disk 153" on Windows, where the number says which; "Program crash" elsewhere."""
+    if provider in config.NATIVE_FAULTS:
+        return provider
+    return f"{provider or 'Windows event'} {event_id}"
 
 
 def is_bad_event(event_id, provider) -> bool:
@@ -247,7 +254,8 @@ def load_events(
         connection.close()
     if not frame.empty:
         frame["timestamp"] = pd.to_datetime(frame.pop("ts"), unit="s", utc=True)
-        frame["description"] = frame["provider"].fillna("Windows event") + " " + frame["event_id"].astype(str)
+        frame["description"] = [event_name(provider, event_id) for provider, event_id
+                                in zip(frame["provider"], frame["event_id"])]
         frame["type"] = "windows_event"
     return frame
 
@@ -521,13 +529,12 @@ def event_incidents(events: pd.DataFrame, lead_minutes: int = 30, tail_minutes: 
     incidents = []
     for _, row in bad.iterrows():
         timestamp = row["timestamp"]
-        provider = row.get("provider") or "Windows event"
         incidents.append(
             Incident(
                 start=timestamp - timedelta(minutes=lead_minutes),
                 end=timestamp + timedelta(minutes=tail_minutes),
                 trigger="event",
-                label=f"{provider} {int(row['event_id'])}",
+                label=event_name(row.get("provider"), int(row["event_id"])),
                 severity=1.0,
             )
         )

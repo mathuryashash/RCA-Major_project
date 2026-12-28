@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
+import sys
 
 block_cipher = None
 project_root = os.path.abspath(os.path.join(os.path.dirname(SPEC), ".."))
@@ -15,7 +16,8 @@ a = Analysis(
     binaries=[],
     # The .ico below stamps the executable; this copy is what Qt loads at
     # runtime for the window icon, which is a separate mechanism.
-    datas=[(os.path.join(project_root, "assets", "logo.ico"), "assets")],
+    # The .png is for the applications menu on Linux.
+    datas=[(os.path.join(project_root, "assets", name), "assets") for name in ("logo.ico", "logo.png")],
     hiddenimports=[
         "sklearn.utils._typedefs",
         "sklearn.neighbors._partition_nodes",
@@ -73,3 +75,15 @@ coll = COLLECT(
     upx=False,
     name="RCA-Desktop",
 )
+
+if sys.platform == "darwin":
+    with open(os.path.join(src_dir, "version.py")) as f:
+        version = f.read().split('__version__ = "')[1].split('"')[0]
+    app = BUNDLE(
+        coll,
+        name="LocalRCA.app",
+        icon=os.path.join(project_root, "assets", "logo.png"),
+        bundle_identifier="io.github.mathuryashash.localrca",
+        version=version,
+        info_plist={"NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0"},
+    )

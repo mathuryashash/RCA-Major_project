@@ -99,7 +99,7 @@ def _install_crash_logging() -> None:
 _ensure_std_handles()
 _install_crash_logging()
 
-from PySide6.QtWidgets import QApplication  # noqa: E402 - needs valid handles first
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402 - needs valid handles first
 
 from desktop.theme import apply_theme  # noqa: E402
 from desktop.main_window import MainWindow  # noqa: E402
@@ -116,11 +116,19 @@ def _ensure_collector_running() -> None:
     Collection still requires consent -- this never starts recording on a
     machine where the user has not agreed to it.
     """
-    from telemetry import schedule
+    from telemetry import config, schedule, schedule_posix
 
     from desktop.consent import ensure_consent
 
     try:
+        if not config.WINDOWS and schedule_posix.run_from_a_disk_image():
+            QMessageBox.information(
+                None, "LocalRCA",
+                "Move LocalRCA to your Applications folder first, then open it from there.\n\n"
+                "macOS is running it from a temporary place, so recording could not carry on "
+                "after you log out. You can look around, but nothing is recorded yet.")
+            return
+
         # Asked in the interface on first run. Previously consent could only be
         # given by running a command, so anyone who opened the app and never
         # read the README was never asked and never collected anything.
@@ -133,11 +141,7 @@ def _ensure_collector_running() -> None:
         # is a Pause the user asked for, and opening the app must not undo it.
         fresh_install = not schedule.is_registered()
         if fresh_install:
-            from telemetry import config
             config.stop_flag_path().unlink(missing_ok=True)
-
-        schedule.start_now()
-        schedule.ensure_supervised()
 
         # Finish the install from here rather than sending the user to a
         # command line. Agreeing to continuous collection is agreeing to the
@@ -145,6 +149,9 @@ def _ensure_collector_running() -> None:
         # findable in the Start menu and removable from Add/Remove Programs is
         # what someone who ran an application expects. All three are idempotent
         # and all three are undone by `uninstall`.
+        #
+        # Registered before anything is started: a recorder started first would
+        # run without whatever brings it back after a crash until the next login.
         if fresh_install:
             schedule.register()
             schedule.register_uninstall_entry()
@@ -158,6 +165,9 @@ def _ensure_collector_running() -> None:
             # the GUI alone is circular; doing it here as well means a user
             # who launched the app directly does not wait for the next logon.
             schedule.heal_start_menu_shortcut()
+
+        schedule.start_now()
+        schedule.ensure_supervised()
     except Exception:  # noqa: BLE001 - the GUI must open regardless
         # Must not be silent: the whole background-collection value prop
         # depends on this succeeding, and a broken consent/schedule import
