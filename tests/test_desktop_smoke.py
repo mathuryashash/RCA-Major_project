@@ -336,7 +336,8 @@ def test_disclosure_names_what_is_collected():
     from desktop.consent import DISCLOSURE
 
     lowered = DISCLOSURE.lower()
-    for expected in ("event log", "process", "network", "30 days", "never recorded"):
+    faults = {"win32": "event log", "darwin": "kernel panic"}.get(sys.platform, "journal")
+    for expected in (faults, "process", "network", "30 days", "never recorded"):
         assert expected in lowered, expected
 
 
@@ -461,7 +462,9 @@ def test_agreeing_completes_the_install_without_a_command_line(qtbot, tmp_path, 
 
     desktop_main._ensure_collector_running()
 
-    assert done == ["start", "logon", "arp", "menu"], done
+    # Registered first: a recorder started before that would have nothing to
+    # bring it back after a crash until the next logon.
+    assert done == ["logon", "arp", "menu", "start"], done
 
 
 def test_collector_setup_failure_is_logged_not_swallowed(tmp_path, monkeypatch, caplog):
@@ -519,7 +522,9 @@ def test_disclosure_states_what_agreeing_registers():
     from desktop.consent import DISCLOSURE
 
     lowered = DISCLOSURE.lower()
-    for expected in ("logon", "start menu", "remove", "administrator"):
+    setup = {"win32": ("logon", "start menu", "remove"), "darwin": ("login", "launch agent"),
+             }.get(sys.platform, ("login", "systemd", "applications menu"))
+    for expected in (*setup, "uninstall", "administrator"):
         assert expected in lowered, expected
 
 
@@ -868,6 +873,7 @@ def test_collection_can_be_paused_and_resumed_from_the_interface(qtbot, tmp_path
     assert view.pause_button.text() == "Pause collection"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the supervisor script")
 def test_resuming_restores_supervision_not_just_the_collector(tmp_path, monkeypatch):
     """Pausing ends the supervisor loop as well as the collector.
 

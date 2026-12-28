@@ -306,8 +306,8 @@ def test_slowing_down_is_neither_offered_nor_done(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(view)
     view._resource = "cpu"
     program = Program(("x",), "hog", "hog", "/opt/hog", processes=[psutil.Process()])
-    offered = [button.text() for button in view._buttons(program, False, False).findChildren(QPushButton)]
-    assert offered == ["End"]
+    cell = view._buttons(program, False, False)
+    assert [button.text() for button in cell.findChildren(QPushButton)] == ["End"]
     assert not view.automatic.isVisibleTo(view) and not view._wants_automatic()
     with pytest.raises(actions.Refused):
         actions.slow_down(program)

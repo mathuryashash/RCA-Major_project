@@ -123,6 +123,7 @@ class _Winreg(types.ModuleType):
         self.value = None
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the registry and supervisor script")
 @pytest.mark.parametrize("value, off", [
     (bytes([2]) + bytes(11), False), (bytes([3]) + bytes(11), True), (None, False), (b"", False),
 ])
@@ -134,6 +135,7 @@ def test_startup_switched_off_in_task_manager_is_noticed(monkeypatch, value, off
     assert not schedule.startup_switched_off()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the registry and supervisor script")
 def test_opening_a_moved_copy_repoints_the_supervisor(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "app_dir", lambda: tmp_path / "RCA")
     (tmp_path / "RCA").mkdir()

@@ -154,7 +154,8 @@ class CrashReportReader:
         for written, path in new:
             if report := crash_report(path):
                 kind, micros, program = report
-                # Numbered by when the file appeared: two reports of one moment
-                # would otherwise count as one.
-                records.append({**_record(kind, micros, program), "record_id": written})
+                # Numbered by when the file appeared, and never twice the same: two
+                # reports written together would otherwise count as one.
+                number = max(written, records[-1]["record_id"] + 1 if records else 0)
+                records.append({**_record(kind, micros, program), "record_id": number})
         return save_events(conn, self.channel, records, new[-1][0] if new else since, capture_messages)

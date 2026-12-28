@@ -22,6 +22,7 @@ def test_schedule_source_command_uses_a_launcher(tmp_path, monkeypatch):
     assert (tmp_path / "telemetry_launcher.py").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_schedule_frozen_collector_restarts_its_own_executable(monkeypatch):
     monkeypatch.setattr(schedule.sys, "frozen", True, raising=False)
     monkeypatch.setattr(schedule.sys, "executable", r"C:\LocalRCA\RCA-Collector\RCA-Collector.exe")
@@ -29,6 +30,7 @@ def test_schedule_frozen_collector_restarts_its_own_executable(monkeypatch):
     assert schedule.default_command() == r'"C:\LocalRCA\RCA-Collector\RCA-Collector.exe" run'
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_register_writes_and_unregister_removes_startup_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule.config, "app_dir", lambda: tmp_path)
     monkeypatch.setattr(schedule, "startup_dir", lambda: tmp_path / "Startup")
@@ -44,6 +46,7 @@ def test_register_writes_and_unregister_removes_startup_entry(tmp_path, monkeypa
     assert schedule.is_registered() is False
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_startup_wrapper_quotes_paths_containing_spaces(tmp_path, monkeypatch):
     """A user profile with a space broke the previous schtasks registration."""
     spaced = tmp_path / "yashash mathur" / "RCA"
@@ -89,7 +92,7 @@ def test_frozen_build_never_launches_itself(monkeypatch, tmp_path):
     GUI that is RCA-Desktop.exe, so "start the collector" opened a second
     window, which opened a third on its own startup -- a fork bomb.
     """
-    fake_gui = tmp_path / "RCA-Desktop" / "RCA-Desktop.exe"
+    fake_gui = tmp_path / "RCA-Desktop" / schedule.DESKTOP_EXE
     fake_gui.parent.mkdir(parents=True)
     fake_gui.write_text("x")
 
@@ -104,10 +107,10 @@ def test_frozen_build_never_launches_itself(monkeypatch, tmp_path):
 
 
 def test_frozen_build_finds_the_sibling_collector(monkeypatch, tmp_path):
-    fake_gui = tmp_path / "RCA-Desktop" / "RCA-Desktop.exe"
+    fake_gui = tmp_path / "RCA-Desktop" / schedule.DESKTOP_EXE
     fake_gui.parent.mkdir(parents=True)
     fake_gui.write_text("x")
-    collector = tmp_path / "RCA-Collector" / "RCA-Collector.exe"
+    collector = tmp_path / "RCA-Collector" / schedule.COLLECTOR_EXE
     collector.parent.mkdir(parents=True)
     collector.write_text("x")
 
@@ -115,10 +118,11 @@ def test_frozen_build_finds_the_sibling_collector(monkeypatch, tmp_path):
     monkeypatch.setattr(schedule.sys, "executable", str(fake_gui))
 
     assert schedule.collector_executable() == collector
-    assert "RCA-Collector.exe" in schedule.default_command()
-    assert "RCA-Desktop.exe" not in schedule.default_command()
+    assert schedule.COLLECTOR_EXE in schedule.default_command()
+    assert schedule.DESKTOP_EXE not in schedule.default_command()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_startup_wrapper_survives_a_non_ascii_profile_path(tmp_path, monkeypatch):
     """A non-ASCII username raised UnicodeEncodeError straight through install.
 
@@ -145,7 +149,6 @@ def test_start_now_launches_without_a_shell(tmp_path, monkeypatch):
     def _fake_popen(argv, **kwargs):
         captured["argv"] = argv
         captured["shell"] = kwargs.get("shell")
-        return object()
 
     monkeypatch.setattr(schedule.subprocess, "Popen", _fake_popen)
 
@@ -166,10 +169,10 @@ def test_start_menu_shortcut_is_skipped_without_a_packaged_app(monkeypatch):
 
 def test_start_menu_shortcut_points_at_the_desktop_app(tmp_path, monkeypatch):
     """Windows search indexes shortcuts, so without one the app is unfindable."""
-    collector = tmp_path / "RCA-Collector" / "RCA-Collector.exe"
+    collector = tmp_path / "RCA-Collector" / schedule.COLLECTOR_EXE
     collector.parent.mkdir(parents=True)
     collector.write_text("x")
-    gui = tmp_path / "RCA-Desktop" / "RCA-Desktop.exe"
+    gui = tmp_path / "RCA-Desktop" / schedule.DESKTOP_EXE
     gui.parent.mkdir(parents=True)
     gui.write_text("x")
 
@@ -180,6 +183,7 @@ def test_start_menu_shortcut_points_at_the_desktop_app(tmp_path, monkeypatch):
     assert schedule.desktop_executable() == gui
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_register_installs_a_supervisor_for_a_packaged_collector(tmp_path, monkeypatch):
     """A collector that dies mid-session used to stay dead until next logon.
 
@@ -211,6 +215,7 @@ def test_register_installs_a_supervisor_for_a_packaged_collector(tmp_path, monke
     assert not schedule.supervisor_path().exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_source_checkout_registers_no_supervisor(tmp_path, monkeypatch):
     """There is no packaged collector to supervise from a checkout."""
     monkeypatch.setattr(schedule.config, "app_dir", lambda: tmp_path / "RCA")
@@ -251,6 +256,7 @@ def test_a_source_checkout_never_advertises_a_shortcut_it_cannot_target(monkeypa
     assert schedule.heal_start_menu_shortcut() is False
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Startup folder and supervisor script")
 def test_supervisor_survives_an_apostrophe_in_the_profile_path(tmp_path, monkeypatch):
     """PowerShell ends a single-quoted string at the first apostrophe.
 

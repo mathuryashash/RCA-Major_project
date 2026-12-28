@@ -608,7 +608,8 @@ def test_a_redrawn_list_leaves_no_working_button_for_the_old_one(qtbot, view):
     draw("delta.exe")                                       # before Qt has deleted anything
     usable = {b.accessibleName() for b in view.table.findChildren(QPushButton)
               if b.isVisibleTo(view.table) and b.isEnabled()}
-    assert usable == {"Slow down: delta.exe", "End: delta.exe"}
+    slow = {"Slow down: delta.exe"} if actions.CAN_SLOW_DOWN else set()
+    assert usable == slow | {"End: delta.exe"}
 
 
 def test_protected_programs_get_a_reason_and_no_buttons(view):

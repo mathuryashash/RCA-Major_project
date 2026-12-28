@@ -38,6 +38,16 @@ def _private_settings(request, tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_service(tmp_path, monkeypatch):
+    """Linux and macOS: never register a service on the machine running the tests."""
+    from telemetry import schedule_posix
+
+    monkeypatch.setattr(schedule_posix, "startup_dir", lambda: tmp_path / "login")
+    monkeypatch.setattr(schedule_posix, "_menu_entry", lambda: tmp_path / "menu" / "localrca.desktop")
+    monkeypatch.setattr(schedule_posix, "_run", lambda *argv: False)
+
+
+@pytest.fixture(autouse=True)
 def _finish_background_work(request):
     """Let a view's background read end before the next test patches things."""
     yield

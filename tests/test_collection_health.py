@@ -176,6 +176,7 @@ def _installed(tmp_path, monkeypatch):
     return launched
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the supervisor script")
 def test_restart_relaunches_supervision_and_the_collector(tmp_path, monkeypatch):
     launched = _installed(tmp_path, monkeypatch)
     started = []
@@ -189,6 +190,7 @@ def test_restart_relaunches_supervision_and_the_collector(tmp_path, monkeypatch)
     assert started, "the collector must start now, not after a supervisor's backoff"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the supervisor script")
 def test_relaunching_supervision_installs_the_fixed_template(tmp_path, monkeypatch):
     """The script is written once at registration; the fix must reach it."""
     _installed(tmp_path, monkeypatch)
