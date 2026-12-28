@@ -269,6 +269,9 @@ def health_info() -> dict:
         health["errors"]["settings"] = repr(error)
 
     for key, probe in (("collector_registered", schedule.is_registered),
+                       ("startup_switched_off_in_windows", schedule.startup_switched_off),
+                       ("database_encrypted_on_disk",
+                        lambda: secure_storage.is_encrypted(config.db_path())),
                        ("collection_paused", schedule.collection_paused),
                        ("dpapi_available", secure_storage.dpapi_available)):
         try:

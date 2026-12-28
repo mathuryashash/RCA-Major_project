@@ -68,26 +68,17 @@ def _install_crash_logging() -> None:
     uses threading.Thread.
     """
     import logging
-    from logging.handlers import RotatingFileHandler
 
-    from telemetry import config
+    from telemetry import config, logsetup
 
     logger = logging.getLogger("desktop")
-    logger.setLevel(logging.INFO)
-    logger.propagate = False            # never reaches the collector's handler
     if not logger.handlers:
-        try:
-            config.app_dir().mkdir(parents=True, exist_ok=True)
-            handler = RotatingFileHandler(
-                config.desktop_log_path(), maxBytes=config.LOG_MAX_BYTES,
-                backupCount=config.LOG_BACKUPS, encoding="utf-8",
-            )
-        except OSError:
+        # The shared packages too: their warnings ("the test itself broke") are
+        # what separates a failed analysis from an honest negative one, and in
+        # a windowed build they had nowhere to go.
+        if logsetup.log_to(config.desktop_log_path(), "desktop", "telemetry",
+                           "causal_inference", "pipeline") is None:
             return                      # unwritable profile must not stop the app
-        handler.setFormatter(logging.Formatter(
-            "%(asctime)s %(levelname)s %(name)s: %(message)s"
-        ))
-        logger.addHandler(handler)
 
     # Stamp the build into the log: a submitted log that does not say which
     # version produced it costs a round trip to find out.
@@ -146,6 +137,7 @@ def _ensure_collector_running() -> None:
             config.stop_flag_path().unlink(missing_ok=True)
 
         schedule.start_now()
+        schedule.ensure_supervised()
 
         # Finish the install from here rather than sending the user to a
         # command line. Agreeing to continuous collection is agreeing to the
@@ -187,7 +179,17 @@ def main() -> None:
     window = MainWindow()
     window.show()
 
-    sys.exit(app.exec())
+    code = app.exec()
+    from desktop import workers
+
+    for worker in workers.still_running():
+        worker.wait(3000)
+    if workers.still_running():
+        # Mid-epoch or mid-query, with nothing left to show it to. Leaving the
+        # normal way would destroy a live thread, which Windows reports as a
+        # crash. Files are written atomically, so stopping here loses nothing.
+        os._exit(code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

@@ -68,6 +68,11 @@ class LSTMAutoencoder(nn.Module):
         return metric_scores
 
 
+#: Windows scored per batch. Scoring a full history in one pass held every
+#: layer's activations for every window at once and peaked near 5 GB.
+SCORE_BATCH = 4096
+
+
 class AnomalyDetector:
     """
     Wrapper for LSTMAutoencoder: handles training on healthy data, 
@@ -82,18 +87,26 @@ class AnomalyDetector:
         
     def create_windows(self, values: np.ndarray, stride: int = 1) -> torch.Tensor:
         """Create sliding windows of shape (num_windows, window_size, n_features)"""
-        values = values.astype(np.float32)
-        windows = []
-        for i in range(0, len(values) - self.window_size + 1, stride):
-            windows.append(values[i:i + self.window_size])
-        return torch.tensor(np.array(windows))
-        
+        values = np.asarray(values, dtype=np.float32)
+        if len(values) < self.window_size:
+            return torch.empty((0, self.window_size, values.shape[1]))
+        view = np.lib.stride_tricks.sliding_window_view(values, self.window_size, axis=0)
+        # The view puts time last; the model wants (window, time, feature).
+        return torch.from_numpy(view[::stride].transpose(0, 2, 1).copy())
+
+    def _score(self, windows: torch.Tensor) -> np.ndarray:
+        """Per-metric error for each window, one batch at a time."""
+        return np.concatenate([
+            self.model.get_anomaly_scores(batch.to(self.device)).cpu().numpy()
+            for batch in windows.split(SCORE_BATCH)
+        ])
+
     def train(self, normal_array: np.ndarray, epochs: int = 20, lr: float = 1e-3,
               val_split: float = 0.2, batch_size: int = 32,
               checkpoint_path: str | Path = "best_autoencoder_model.pt",
               windows: "torch.Tensor | None" = None,
               on_epoch=None):
-        """Standardized training using early stopping and threshold calibration.
+        """Train, keep the best epoch by validation loss, and calibrate thresholds.
 
         ``windows`` lets the caller supply sequences built elsewhere. Clean
         history arrives in segments split by sleeps and restarts, and windows
@@ -146,9 +159,6 @@ class AnomalyDetector:
 
                 val_loss = self._validate(val_data, criterion)
 
-                if (epoch + 1) % 5 == 0:
-                    print(f"Epoch {epoch+1}/{epochs} | Train Loss: {total_loss/len(train_loader):.4f} | Val Loss: {val_loss:.4f}")
-
                 # Training is the longest thing the desktop app does, and every
                 # epoch looks identical from outside, so a caller with a progress
                 # bar has nothing to show without this.
@@ -159,6 +169,11 @@ class AnomalyDetector:
                     best_val_loss = val_loss
                     torch.save(self.model.state_dict(), _scratch_checkpoint)
 
+            if not _scratch_checkpoint.exists():
+                raise ValueError(
+                    "Training did not converge: the validation error was never a number. "
+                    "The collected readings contain values the model cannot use."
+                )
             # Load best model for calibration
             self.model.load_state_dict(torch.load(_scratch_checkpoint, map_location=self.device, weights_only=True))
         finally:
@@ -171,18 +186,17 @@ class AnomalyDetector:
         
     def _validate(self, val_data: torch.Tensor, criterion: nn.Module) -> float:
         self.model.eval()
+        total = 0.0
         with torch.no_grad():
-            val_data = val_data.to(self.device)
-            recon, _ = self.model(val_data)
-            return criterion(recon, val_data).item()
+            for batch in val_data.split(SCORE_BATCH):
+                batch = batch.to(self.device)
+                recon, _ = self.model(batch)
+                total += criterion(recon, batch).item() * len(batch)
+        return total / len(val_data)
             
     def _calibrate_thresholds(self, val_data: torch.Tensor, percentile: int = 99):
         """Set detection thresholds per-feature using validation error percentiles."""
-        self.model.eval()
-        with torch.no_grad():
-            val_data = val_data.to(self.device)
-            scores = self.model.get_anomaly_scores(val_data).cpu().numpy()
-            self.threshold_per_metric = np.percentile(scores, percentile, axis=0)
+        self.threshold_per_metric = np.percentile(self._score(val_data), percentile, axis=0)
             
     def detect(self, df: pd.DataFrame, feature_columns: list) -> pd.DataFrame:
         """
@@ -193,9 +207,7 @@ class AnomalyDetector:
             raise ValueError("Model requires training or threshold calibration before detection.")
             
         data_vals = df[feature_columns].values
-        windows = self.create_windows(data_vals, stride=1).to(self.device)
-        
-        scores = self.model.get_anomaly_scores(windows).cpu().numpy()
+        scores = self._score(self.create_windows(data_vals, stride=1))
         
         # Normalize: > 1.0 means anomalous
         normalized = scores / (self.threshold_per_metric + 1e-8)

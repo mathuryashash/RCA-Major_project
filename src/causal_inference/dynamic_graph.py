@@ -25,7 +25,10 @@ DEPENDENCIES = (
     ("power", "cpu"), ("power", "memory"), ("power", "disk"),
     ("cpu", "memory"), ("cpu", "disk"), ("cpu", "network"),
     ("memory", "disk"), ("memory", "network"),
-    ("disk", "network"), ("process", "cpu"), ("process", "memory"),
+    # Both directions: an upload reads the disk, a download writes to it. The
+    # second was missing, and it was the strongest link measured in the audit.
+    ("disk", "network"), ("network", "disk"),
+    ("process", "cpu"), ("process", "memory"),
     ("process", "disk"), ("process", "network"),
 )
 
@@ -52,10 +55,3 @@ class DynamicGraphGenerator:
         if source is None or target is None:
             return False
         return source == target or nx.has_path(self.topology, source, target)
-
-    def refine_causal_graph(self, statistical_graph: nx.DiGraph) -> nx.DiGraph:
-        refined = statistical_graph.copy()
-        for source, target in list(refined.edges):
-            if not self.is_path_possible(source, target):
-                refined.remove_edge(source, target)
-        return refined

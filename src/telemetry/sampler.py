@@ -32,15 +32,28 @@ _LOGGER = get_logger(__name__)
 # NVML is the only temperature source available here: psutil's
 # sensors_temperatures() returns None on Windows. It is optional -- a machine
 # with no NVIDIA GPU simply records NULL for these channels.
-try:
-    import pynvml
+#
+# Started on the first sample rather than on import: the desktop app imports
+# this module for its column names, and used to wake the discrete GPU for it.
+pynvml = None
+_NVML_READY: bool | None = None         # None until the first sample asks
 
-    pynvml.nvmlInit()
-    _NVML_READY = pynvml.nvmlDeviceGetCount() > 0
-    _LOGGER.info("NVML ready: %s device(s)", pynvml.nvmlDeviceGetCount())
-except Exception as exc:  # noqa: BLE001 - absent driver, no GPU, or NVML load failure
-    pynvml, _NVML_READY = None, False
-    _LOGGER.warning("NVML unavailable, GPU channels will be NULL: %r", exc)
+
+def _nvml_ready() -> bool:
+    global pynvml, _NVML_READY
+    if _NVML_READY is None:
+        try:
+            import pynvml as nvml
+
+            nvml.nvmlInit()
+            count = nvml.nvmlDeviceGetCount()
+            pynvml, _NVML_READY = nvml, count > 0
+            _LOGGER.info("NVML ready: %s device(s)", count)
+        except Exception as exc:  # noqa: BLE001 - absent driver, no GPU, or NVML load failure
+            _NVML_READY = False
+            _LOGGER.warning("NVML unavailable, GPU channels will be NULL: %r", exc)
+    return _NVML_READY
+
 
 _GPU_ERROR_LOGGED = False
 
@@ -66,7 +79,7 @@ def sample_gpu() -> dict[str, float | None]:
     and retries once. Without this the GPU channels record a single value at
     startup and NULL forever afterwards.
     """
-    if not _NVML_READY:
+    if not _nvml_ready():
         return dict(_NO_GPU)
     try:
         return _read_gpu()
@@ -163,9 +176,17 @@ def build_sample_row(raw: dict, elapsed_ms: int | None, deltas: dict[str, float 
     gauges = raw["gauges"]
     busy = deltas.get("disk_busy_ms")
     disk_busy = None if busy is None or not elapsed_ms else min(100.0, max(0.0, busy * 100.0 / elapsed_ms))
+    # On mains the drain is zero, not missing: recording NULL there made
+    # clean_baseline drop every row of a plugged-in laptop, so a machine with a
+    # battery could never train. A PC with no battery records 0.0 too, and must
+    # keep doing so: its older rows hold 0.0, and turning to NULL now would drop
+    # every row recorded from then on. The channel never moves there, so
+    # analysis.varying_features leaves it out of the model.
     battery_delta = deltas.get("battery_pct_counter")
     drain = None
-    if battery_delta is not None and elapsed_ms and not gauges["power_plugged"]:
+    if gauges["power_plugged"]:
+        drain = 0.0
+    elif battery_delta is not None and elapsed_ms:
         drain = max(0.0, -battery_delta) * 3_600_000 / elapsed_ms
     return {
         "elapsed_ms": elapsed_ms, "cpu_pct": gauges["cpu_pct"], "cpu_pct_max_core": gauges["cpu_pct_max_core"],

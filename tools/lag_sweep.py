@@ -33,7 +33,8 @@ from telemetry import config  # noqa: E402
 
 
 def analysable(incident, max_lag: int) -> bool:
-    samples = incident.duration_minutes * 60 / 30.0
+    # The range analysed, which for a brief incident includes its lead-up.
+    samples = (incident.end - incident.start).total_seconds() / 30.0
     return samples >= max_lag * 3 + 2
 
 

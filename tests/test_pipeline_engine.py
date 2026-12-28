@@ -183,13 +183,14 @@ def test_root_causes_are_ranked_on_the_topology_refined_graph(monkeypatch):
         assert rc["scores_breakdown"]["causal_outflow"] == 0.0
 
 
-def test_topology_prune_count_excludes_edges_removed_by_cycle_breaking(monkeypatch):
+def test_a_forbidden_link_cannot_cost_a_permitted_one_its_place(monkeypatch):
     """Regression: the evidence counted every accepted pair missing from the
     final graph as pruned by the subsystem map (tested - edges), so an edge
     dropped by cycle-breaking was reported as a topology decision. Here
-    disk -> memory and memory -> disk form a cycle: cycle-breaking removes
-    one (memory -> disk, it appeared later) and the map then removes the other
-    (disk -> memory is not a declared path). Exactly one was the map's doing.
+    disk -> memory and memory -> disk form a cycle, and only the second is a
+    declared path. Breaking the cycle first dropped memory -> disk (it appeared
+    later), the map then dropped disk -> memory, and nothing was reported
+    although a permitted link had passed every test. The map goes first now.
     """
     from causal_inference.causal_engine import GrangerAnalyzer
 
@@ -217,7 +218,7 @@ def test_topology_prune_count_excludes_edges_removed_by_cycle_breaking(monkeypat
         max_lag=1,
     )
 
-    assert results["causal_graph"].number_of_edges() == 0
+    assert list(results["causal_graph"].edges) == [("mem_pct", "disk_write_bps")]
     assert results["pairs_pruned_by_topology"] == 1
 
 

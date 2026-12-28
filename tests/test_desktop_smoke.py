@@ -971,7 +971,8 @@ def test_structural_borders_meet_wcag_non_text_contrast():
     assert _contrast(theme.TEXT, theme.SURFACE) >= 4.5
 
 
-def test_no_nested_scrollbars_on_a_normal_display(qtbot):
+@pytest.mark.parametrize("advanced", [False, True])
+def test_no_nested_scrollbars_on_a_normal_display(qtbot, monkeypatch, advanced):
     """Two scrollbars in the same corner read as the panel sliding under itself.
 
     Wrapping each tab in a scroll area fixed clipping at small sizes and
@@ -988,10 +989,20 @@ def test_no_nested_scrollbars_on_a_normal_display(qtbot):
     painted depends on how far the event loop has got, which made this pass
     alone and fail in the full suite.
     """
-    from desktop.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
 
+    from desktop.main_window import MainWindow
+    from desktop.theme import apply_theme
+    from telemetry import schedule
+
+    # The tallest honest case: every panel shown, and the startup warning too.
+    monkeypatch.setattr(schedule, "startup_switched_off", lambda: True)
+    # With the theme the app really uses: its padding adds a third to the height,
+    # and without this the result depended on whether an earlier test loaded it.
+    apply_theme(QApplication.instance())
     window = MainWindow()
     qtbot.addWidget(window)
+    window.advanced_toggle.setChecked(advanced)
     window.show()
 
     viewport_height = 1000 - 150          # window minus header, tab bar, margins
@@ -1084,7 +1095,7 @@ def test_the_wait_for_a_baseline_shows_progress(qtbot, monkeypatch):
     monkeypatch.setattr(engine, "baseline_readiness", lambda path, window_size=12: BaselineStatus(
         clean_samples=628, clean_days=0.2,
         uninterrupted_samples=628, current_run_samples=628, required_samples=2512,
-        ready=False, days_remaining=0.65))
+        ready=False, days_remaining=0.65, total_windows=500, required_windows=2000))
 
     view = Stage1View(AppState())
     qtbot.addWidget(view)

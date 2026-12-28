@@ -330,7 +330,7 @@ Be ready for these, because a sharp interviewer will find them.
 | Features? | 29 metrics |
 | Training time? | 8.5 s default, ~64 s at maximum settings |
 | Inference time? | 0.2–12.5 s, grows with the square of window size |
-| Cold start? | ~21 hours of clean collection |
+| Cold start? | ~10.5 hours of clean collection (250 windows, 1,262 samples) |
 | Test count? | ~93, about a minute headless |
 | Biggest weakness? | 27.8% collection coverage, and no ground-truth evaluation |
 

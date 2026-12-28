@@ -228,6 +228,38 @@ def _add_missing_sample_columns(conn: sqlite3.Connection) -> list[str]:
     return added
 
 
+def repair_battery_rows(conn: sqlite3.Connection) -> int:
+    """Fill the drain rates that versions before 1.6 left NULL. Runs once.
+
+    Those rows are otherwise complete, but one NULL in a modelled column drops
+    the row from the baseline, so without this a laptop would have to collect
+    its whole baseline again. Values follow sampler.build_sample_row: zero on
+    mains, otherwise the fall in charge since the previous sample.
+    """
+    if get_meta(conn, "battery_rows_repaired") == "1":
+        return 0
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Left by the stand-alone fix handed out for 1.5.5; the sampler now
+        # writes the value itself.
+        conn.execute("DROP TRIGGER IF EXISTS fix_battery_drain_rate")
+        fixed = conn.execute(
+            "UPDATE samples SET battery_drain_rate = CASE WHEN power_plugged = 1 THEN 0.0 ELSE "
+            "  MAX(0.0, COALESCE((SELECT p.battery_pct FROM samples p WHERE p.ts < samples.ts "
+            "                     ORDER BY p.ts DESC LIMIT 1), battery_pct) - battery_pct) "
+            "  * 3600000.0 / elapsed_ms END "
+            "WHERE battery_drain_rate IS NULL AND battery_pct IS NOT NULL AND elapsed_ms > 0"
+        ).rowcount
+        set_meta(conn, "battery_rows_repaired", "1")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    if fixed:
+        _LOGGER.info("Filled in %d battery drain readings left blank by an older version.", fixed)
+    return fixed
+
+
 def get_meta(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
     row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     return row[0] if row else default

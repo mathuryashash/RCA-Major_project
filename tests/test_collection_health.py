@@ -232,6 +232,7 @@ def make_view(qtbot, tmp_path, monkeypatch):
         monkeypatch.setattr(data_view, "store_summary", lambda: _summary(age_s))
         view = data_view.DataView()
         qtbot.addWidget(view)
+        qtbot.waitUntil(lambda: view._refreshing is None, timeout=5000)   # reads off the UI thread
         view.restarts = restarts
         return view
 

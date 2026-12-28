@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, schedule, store
+from . import config, logsetup, schedule, store
 from .collector import Collector, acquire_singleton, consent_granted, grant_consent, request_stop
 
 
@@ -104,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["run", "install", "uninstall", "status", "accept-consent", "delete-all-data"])
     parser.add_argument("--capture-messages", action="store_true", help="opt in to redacted EventData message storage")
     args = parser.parse_args(argv)
+    if not logging.getLogger("telemetry").handlers:
+        logsetup.log_to(config.log_path(), "telemetry")
     conn = _open()
     if args.command == "accept-consent":
         print(f"Telemetry is stored locally at {config.db_path()}. It records system metrics, selected process names and Event Log metadata. No data leaves this machine.")
@@ -114,7 +116,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "status":
         count = store.sample_count(conn)
         print(f"consent: {'granted' if consent_granted(conn) else 'NOT GRANTED'}")
-        print(f"scheduled: {schedule.is_registered()}")
+        switched_off = schedule.startup_switched_off()
+        print(f"scheduled: {schedule.is_registered()}"
+              + (" (but switched off in Windows' Startup apps, so it will not start at logon)"
+                 if switched_off else ""))
         print(f"samples: {count} (~{count * config.SYSTEM_CADENCE_S / 86400:.2f} days)")
         return 0
     if args.command == "delete-all-data":
@@ -157,6 +162,10 @@ def main(argv: list[str] | None = None) -> int:
         print("Another collector is already running; this instance will exit.", file=sys.stderr)
         return 0
     _enable_at_rest_encryption()
+    try:
+        store.repair_battery_rows(conn)
+    except Exception:                       # noqa: BLE001 - retried at the next start
+        logging.getLogger("telemetry").exception("Could not repair old battery readings")
     # The collector is the only packaged process guaranteed to run, so it is
     # what keeps the application findable by name after a rebuild removes the
     # shortcut's target. Never fatal: failing to be searchable must not stop

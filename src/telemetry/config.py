@@ -9,6 +9,10 @@ PROCESS_CADENCE_S = 300
 PROCESS_BURST_CADENCE_S = 30
 EVENT_POLL_S = 300
 GAP_FACTOR = 1.5
+#: How far behind the newest sample the clock may read before it is distrusted,
+#: and how long to wait for Windows to correct it. See Collector.clock_is_behind.
+CLOCK_TOLERANCE_S = 120
+CLOCK_GRACE_S = 1800
 
 BURST_CPU_PCT = 80.0
 BURST_MEM_PCT = 85.0

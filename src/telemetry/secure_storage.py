@@ -119,6 +119,24 @@ def load_encrypted(path: str | Path) -> bytes:
     return decrypt_bytes(Path(path).read_bytes())
 
 
+def edition_lacks_efs() -> bool:
+    """Windows Home ("Core") has no EFS, so asking for it can only fail."""
+    import platform
+
+    try:
+        return (platform.win32_edition() or "").startswith("Core")
+    except Exception:  # noqa: BLE001 - registry lookups fail in odd sandboxes
+        return False
+
+
+def is_encrypted(path: str | Path) -> bool:
+    """Whether Windows holds this file encrypted (EFS), read from the file itself."""
+    try:
+        return bool(Path(path).stat().st_file_attributes & 0x4000)   # FILE_ATTRIBUTE_ENCRYPTED
+    except (OSError, AttributeError):
+        return False
+
+
 def enable_folder_encryption(folder: str | Path, timeout_s: float = 30.0) -> bool:
     """Best-effort: turn on Windows EFS for every file in ``folder``.
 
@@ -128,6 +146,11 @@ def enable_folder_encryption(folder: str | Path, timeout_s: float = 30.0) -> boo
     losing the feature is acceptable, losing the application is not.
     """
     folder = Path(folder)
+    if edition_lacks_efs():
+        # One line, not cipher.exe's whole listing at every start.
+        _LOGGER.info("This Windows edition has no folder encryption (EFS); the database "
+                     "is protected by the Windows account only.")
+        return False
     try:
         folder.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(

@@ -14,6 +14,7 @@ made the nested quotes split into separate arguments.
 """
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -425,6 +426,76 @@ def unregister() -> bool:
 
 def is_registered() -> bool:
     return _shortcut_path().exists()
+
+
+#: Where Task Manager and Settings > Apps > Startup record their on/off switch.
+#: The startup file itself stays in place either way, so `is_registered` cannot
+#: see it: collection once stayed off after every reboot for a month while the
+#: app reported it was scheduled.
+_STARTUP_SWITCH_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"
+)
+
+
+def startup_switched_off() -> bool:
+    """Whether Windows will skip our logon entry because it was turned off there."""
+    if not is_registered():
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _STARTUP_SWITCH_KEY) as key:
+            state, _kind = winreg.QueryValueEx(key, _CMD_NAME)
+        return bool(state) and state[0] % 2 == 1        # 02 = on, 03 = off
+    except (ImportError, OSError, TypeError):
+        return False                                    # no record means it is on
+
+
+def switch_startup_on() -> bool:
+    """Undo the Windows switch. Only ever called from a click that asks for it."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _STARTUP_SWITCH_KEY, 0,
+                            winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, _CMD_NAME)          # absent is the default: on
+    except FileNotFoundError:
+        pass
+    except (ImportError, OSError):
+        return False
+    return not startup_switched_off()
+
+
+def _supervised_collector() -> Path | None:
+    """The collector path written into the installed supervisor script."""
+    try:
+        script = supervisor_path().read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    match = re.search(r"^\$collector = '((?:[^']|'')*)'", script, re.MULTILINE)
+    return Path(match.group(1).replace("''", "'")) if match else None
+
+
+def ensure_supervised() -> bool:
+    """Bring collection up under its supervisor when the app opens.
+
+    Starting only the collector left it unsupervised until the next logon. The
+    script also pins an absolute path, so a folder moved after installing kept
+    a supervisor waiting for a file that would never return; repoint it, and
+    the Windows entries that share the path. A path that still exists belongs
+    to another copy of the app and is left alone.
+    """
+    if collection_paused() or not supervisor_path().exists():
+        return False
+    collector, pinned = collector_executable(), _supervised_collector()
+    if collector is not None and pinned != collector and not (pinned and pinned.exists()):
+        _LOGGER.info("The installed copy moved; repointing the supervisor to %s", collector)
+        _write_supervisor(collector)
+        register_uninstall_entry()
+        create_start_menu_shortcut()
+    elif pinned == collector:
+        refresh_supervisor()
+    return _launch_supervisor()
 
 
 def collection_paused() -> bool:

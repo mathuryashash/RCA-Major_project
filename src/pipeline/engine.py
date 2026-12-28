@@ -20,11 +20,11 @@ import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 
 from models.lstm_autoencoder import AnomalyDetector
-from anomaly_detection.ensemble_detector import EnsembleAnomalyDetector
 from causal_inference.dynamic_graph import DynamicGraphGenerator
 from causal_inference.causal_engine import CausalInferencePipeline
 from reporting.report_generator import ReportGenerator
 from telemetry.analysis import (
+    BASELINE_COLUMNS,
     Incident,
     TRAINING_STRIDE,
     baseline_status,
@@ -35,9 +35,11 @@ from telemetry.analysis import (
     load_process_attribution,
     load_samples,
     latest_sample_ts,
+    local_time,
     merge_incidents,
     DEFAULT_WINDOW_SIZE,
-    modelled_features,
+    varying_features,
+    with_lead_up,
 )
 
 # A model is stale when the recent median reconstruction error drifts beyond
@@ -48,10 +50,10 @@ STALENESS_RATIO = 2.0
 
 def load_real_telemetry(db_path: str | Path) -> Tuple[pd.DataFrame, pd.DataFrame, List[str]]:
     """Load collected local telemetry and return only a clean trainable baseline."""
-    samples = load_samples(db_path)
+    samples = load_samples(db_path, columns=BASELINE_COLUMNS)
     events = load_events(db_path)
     baseline = clean_baseline(samples, events)
-    features = modelled_features(baseline)
+    features = varying_features(baseline)
     if not features:
         raise ValueError("No usable telemetry features have been collected yet.")
     return baseline, events, features
@@ -59,7 +61,9 @@ def load_real_telemetry(db_path: str | Path) -> Tuple[pd.DataFrame, pd.DataFrame
 
 def baseline_readiness(db_path: str | Path, window_size: int = DEFAULT_WINDOW_SIZE):
     """Return how much clean, uninterrupted telemetry is available for training."""
-    return baseline_status(load_samples(db_path), load_events(db_path), window_size)
+    return baseline_status(
+        load_samples(db_path, columns=BASELINE_COLUMNS), load_events(db_path), window_size
+    )
 
 
 def median_recon_error(detector: AnomalyDetector, scaled: pd.DataFrame, features: List[str]) -> float:
@@ -187,6 +191,7 @@ def detect_incidents(
             flagged = scored[flag_columns].any(axis=1)
             score_columns = [f"{feature}_score" for feature in features if f"{feature}_score" in scored]
             severity = scored[score_columns].mean(axis=1) if score_columns else pd.Series(0.0, index=scored.index)
+            worst = scored[score_columns].max(axis=1) if score_columns else severity
 
             # Same cumsum-grouping idiom as contiguous_windows: each change in
             # the flag starts a new group, so anomalous runs fall out directly.
@@ -205,6 +210,11 @@ def detect_incidents(
                 # the flagged rows meant a brief spike, the common case, was
                 # dropped as unanalysable despite its data being present.
                 first, last = run.index[0], run.index[-1]
+                peak_at = worst.loc[run.index].idxmax()
+                peak_metric = (
+                    scored.loc[peak_at, score_columns].astype(float).idxmax()[: -len("_score")]
+                    if score_columns else ""
+                )
                 if last - first + 1 < detector.window_size:
                     first = max(scaled.index[0], last - detector.window_size + 1)
                 incidents.append(Incident(
@@ -213,6 +223,8 @@ def detect_incidents(
                     trigger="detector",
                     label="Anomalous telemetry",
                     severity=float(severity.loc[run.index].max()),
+                    peak_metric=peak_metric,
+                    peak=float(worst.loc[peak_at]),
                 ))
 
     # Only offer incidents RCA can actually analyse. Windows events are kept
@@ -235,7 +247,10 @@ def detect_incidents(
         )
     ]
 
-    return sorted(analysable, key=lambda incident: incident.start, reverse=True)
+    # Last, so neither merging nor the filter above sees the borrowed lead-up:
+    # adding it first would chain neighbouring incidents into one long one.
+    widened = [with_lead_up(incident, samples) for incident in analysable]
+    return sorted(widened, key=lambda incident: incident.onset, reverse=True)
 
 
 def window_between(
@@ -334,7 +349,12 @@ def load_model_artifact(model_path: str | Path) -> Tuple[AnomalyDetector, MinMax
     features = list(artifact["feature_columns"])
     detector = AnomalyDetector(n_features=len(features), window_size=int(artifact["window_size"]))
     detector.model.load_state_dict(artifact["state_dict"])
-    detector.threshold_per_metric = np.asarray(artifact["threshold_per_metric"])
+    detector.threshold_per_metric = np.asarray(artifact["threshold_per_metric"], dtype=float)
+    # A channel that never moved during training was calibrated on rounding
+    # noise. Models trained since 1.6 leave such channels out; this mutes them
+    # in older ones, which would otherwise keep reporting them until retrained.
+    never_moved = np.asarray(artifact["scaler_data_range"]) == 0
+    detector.threshold_per_metric[never_moved] = np.inf
     scaler = MinMaxScaler(feature_range=(0, 1))
     scaler.min_ = np.asarray(artifact["scaler_min"])
     scaler.scale_ = np.asarray(artifact["scaler_scale"])
@@ -411,13 +431,16 @@ def train_model(
     # parallelism, so thread dispatch costs more than it saves. Measured 3.9x
     # slower at 20 threads than at 4 on this model.
     _cap_torch_threads()
+    import torch
 
+    # Same data, same model: retraining used to move the thresholds, and with
+    # them which incidents were listed, for no reason the user could see.
+    torch.manual_seed(0)
     detector = AnomalyDetector(n_features=n_features, window_size=window_size)
     os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
 
     if skip_train and os.path.exists(model_path):
         import io
-        import torch
 
         from telemetry.secure_storage import load_encrypted
 
@@ -644,15 +667,27 @@ def train_from_real_telemetry(
     return training_baseline, features, detector, scaler
 
 
+def _sustained(flags: pd.Series, minimum: int) -> pd.Series:
+    """Keep only flags that are part of a run at least ``minimum`` long."""
+    flags = flags.astype(bool)
+    runs = (flags != flags.shift()).cumsum()
+    return flags & (flags.groupby(runs).transform("size") >= minimum)
+
+
 def detect_anomalies(
     detector: AnomalyDetector,
     incident_scaled: pd.DataFrame,
     feat_cols: List[str],
-    use_ensemble: bool = False,
-    normal_scaled: Optional[np.ndarray] = None,
+    min_consecutive: int = 3,
 ) -> Tuple[Dict[str, float], Dict[str, pd.Timestamp], List[str]]:
     """
-    Run the trained LSTM Autoencoder (or the Ensemble) on the incident window.
+    Run the trained LSTM Autoencoder on the incident window.
+
+    A metric counts once it has stayed over its limit for ``min_consecutive``
+    samples, the rule incidents are found by. The limit is a 99th percentile,
+    so in a long window nearly every metric crosses it once by chance -- and
+    the time of that chance crossing was then used as when the metric went
+    wrong, which carries 30% of the ranking.
 
     Returns
     -------
@@ -660,32 +695,50 @@ def detect_anomalies(
     anomaly_times    : {metric: first timestamp exceeding threshold}
     active_anomalies : list of metrics that exceeded the threshold
     """
-    if use_ensemble:
-        ensemble = EnsembleAnomalyDetector(detector)
-        if normal_scaled is not None:
-            normal_df = pd.DataFrame(normal_scaled, columns=feat_cols)
-            ensemble.fit_baselines(normal_df, feat_cols)
-        result_df = ensemble.detect(incident_scaled, feat_cols)
-    else:
-        result_df = detector.detect(incident_scaled, feat_cols)
+    result_df = detector.detect(incident_scaled, feat_cols)
+    columns = [col for col in feat_cols if f"{col}_score" in result_df]
+    raw = {col: result_df[f"{col}_is_anomaly"].astype(bool) for col in columns}
+    flagged = {col: _sustained(flags, min_consecutive) for col, flags in raw.items()}
+    if not any(flags.any() for flags in flagged.values()):
+        # Metrics can take turns, so that the window as a whole stays anomalous
+        # while none of them does. Single crossings are all there is then.
+        flagged = raw
 
     anomaly_scores: Dict[str, float] = {}
     anomaly_times: Dict[str, pd.Timestamp] = {}
-    active_anomalies: List[str] = []
+    for col, flags in flagged.items():
+        if flags.any():
+            anomaly_scores[col] = float(result_df.loc[flags, f"{col}_score"].max())
+            anomaly_times[col] = incident_scaled.loc[flags.idxmax(), "timestamp"]
+    return anomaly_scores, anomaly_times, list(anomaly_scores)
 
-    for col in feat_cols:
-        score_col = f"{col}_score"
-        flag_col = f"{col}_is_anomaly"
-        if score_col not in result_df.columns:
-            continue
-        flagged = result_df[result_df[flag_col] == True]  # noqa: E712
-        if not flagged.empty:
-            active_anomalies.append(col)
-            anomaly_scores[col] = float(result_df[score_col].max())
-            first_idx = flagged.index[0]
-            anomaly_times[col] = incident_scaled.loc[first_idx, "timestamp"]
 
-    return anomaly_scores, anomaly_times, active_anomalies
+def samples_for_causality(max_lag: int) -> int:
+    """Readings a window needs before any pair can be tested at this lag.
+
+    Granger itself needs 3L + 2; making a drifting series stationary first
+    uses up to two more.
+    """
+    return max_lag * 3 + 4
+
+
+def describe_programs(attribution: List[Dict], limit: int = 3) -> str:
+    """The busiest programs in one line, each by what it stands out for."""
+    def largest(key: str) -> float:
+        return max((row.get(key) or 0 for row in attribution), default=0) or 1
+
+    peaks = {key: largest(key) for key in ("avg_cpu_pct", "max_rss_bytes", "io_bytes")}
+    parts = []
+    for row in attribution[:limit]:
+        key = max(peaks, key=lambda k: (row.get(k) or 0) / peaks[k])
+        value = row.get(key) or 0
+        shown = {
+            "avg_cpu_pct": f"{value:.0f}% CPU",
+            "max_rss_bytes": f"{value / 1e9:.1f} GB memory",
+            "io_bytes": f"{value / 1e9:.1f} GB read and written",
+        }[key]
+        parts.append(f"{row.get('name')} ({shown})")
+    return ", ".join(parts)
 
 
 def run_causal_inference(
@@ -703,37 +756,14 @@ def run_causal_inference(
     df_for_granger = incident_scaled.set_index("timestamp")[active_anomalies]
 
     pipeline = CausalInferencePipeline(max_lag=max_lag, significance_level=0.05)
-    results = pipeline.run(
+    return pipeline.run(
         df=df_for_granger,
         anomalous_metrics=active_anomalies,
         anomaly_scores=anomaly_scores,
         anomaly_first_seen=anomaly_times,
         events_df=events_df,
+        edge_allowed=DynamicGraphGenerator().is_path_possible if use_dynamic_topology else None,
     )
-
-    causal_graph = results["causal_graph"]
-    results["pairs_pruned_by_topology"] = 0
-
-    if use_dynamic_topology:
-        dyn_gen = DynamicGraphGenerator()
-        refined_graph = dyn_gen.refine_causal_graph(causal_graph)
-        results["causal_graph"] = refined_graph
-        # Counted here, where the map acts, rather than inferred later as
-        # "accepted minus surviving": that difference also includes edges
-        # cycle-breaking removed, which are not the map's decision.
-        results["pairs_pruned_by_topology"] = (
-            causal_graph.number_of_edges() - refined_graph.number_of_edges()
-        )
-        # pipeline.run() ranked on the unrefined graph. Re-rank on the graph
-        # the report actually shows, otherwise an edge the subsystem map
-        # forbids still earns causal outflow, PageRank, a downstream effect
-        # and a causal confidence band after being removed.
-        results["root_causes"] = pipeline.ranker.rank(
-            refined_graph, anomaly_scores, anomaly_times,
-            results.get("event_correlations") or [],
-        )
-
-    return results
 
 
 def run_real_rca(
@@ -778,9 +808,14 @@ def run_real_rca(
     if missing:
         raise ValueError(f"Collected telemetry is missing model features: {', '.join(missing)}")
     clean = incident[features].ffill().bfill()
-    scaled_values = np.clip(scaler.transform(clean), 0.0, 1.0)
-    scaled = pd.DataFrame(scaled_values, columns=features)
-    scaled.insert(0, "timestamp", incident["timestamp"].reset_index(drop=True))
+    unclipped = pd.DataFrame(np.asarray(scaler.transform(clean)), columns=features)
+    scaled = unclipped.clip(0.0, 1.0)       # the range the model was trained on
+    # Causality is tested on the readings as they were. Clipped, a metric past
+    # anything seen in training becomes a flat line at 1.0 for the length of
+    # the incident, and a flat line cannot be tested: the worse the problem,
+    # the less evidence it left.
+    for frame in (unclipped, scaled):
+        frame.insert(0, "timestamp", incident["timestamp"].reset_index(drop=True))
     stage(55, "Scoring anomaly windows …")
     scores, times, active = detect_anomalies(detector, scaled, features)
 
@@ -815,7 +850,7 @@ def run_real_rca(
 
     stage(70, "Building the constrained causal graph …")
     results = run_causal_inference(
-        scaled, scores, times, active, events_df=events, max_lag=max_lag,
+        unclipped, scores, times, active, events_df=events, max_lag=max_lag,
     )
     stage(85, "Ranking root causes and attributing processes …")
     first_anomaly = min(times.values())
@@ -839,7 +874,7 @@ def run_real_rca(
     # every negative result read "0 metric pair(s) were tested", and let a
     # short window whose pairs were compared but rejected be called untested.
     compared_pairs = results.get("granger_pairs_compared", tested_pairs)
-    minimum_for_causality = max_lag * 3 + 2
+    minimum_for_causality = samples_for_causality(max_lag)
     too_short = compared_pairs == 0 and len(incident) < minimum_for_causality
     # An edge can also be lost *after* passing every statistical gate, because
     # the subsystem topology forbids that direction. Measured: a disk-fault
@@ -853,6 +888,8 @@ def run_real_rca(
     pruned_by_topology = results.get("pairs_pruned_by_topology", max(0, tested_pairs - edges))
     if edges:
         support = "supported"
+    elif len(active) == 1:
+        support = "only one metric was unusual"
     elif too_short:
         support = "not tested - window too short"
     elif pruned_by_topology and tested_pairs:
@@ -864,7 +901,12 @@ def run_real_rca(
         "anomalous_metrics": len(active),
         "surviving_causal_edges": edges,
         "attributed_processes": len(process_attribution),
-        "correlated_events": len(results.get("event_correlations", []) or []),
+        # Each event is matched against every anomalous metric, so counting the
+        # matches reported three events as twenty-four.
+        "correlated_events": len({
+            (str(match.get("event_time")), match.get("event_description"))
+            for match in results.get("event_correlations") or []
+        }),
         "causal_pairs_tested": tested_pairs,
         "granger_pairs_compared": compared_pairs,
         "pairs_pruned_by_topology": pruned_by_topology,
@@ -898,7 +940,12 @@ def _evidence_markdown(results: Dict) -> str:
         return ""
 
     lines = ["", "---", "", "## Evidence & Confidence", ""]
-    lines.append(f"- Analysis window: {evidence.get('window_start')} to {evidence.get('window_end')}")
+    window = [evidence.get("window_start"), evidence.get("window_end")]
+    try:
+        window = [local_time(moment) for moment in window]
+    except (ValueError, TypeError):
+        pass                                # not a time: show it as it came
+    lines.append(f"- Analysis window: {window[0]} to {window[1]} (this PC's time)")
     lines.append(f"- Triggered by: {evidence.get('trigger', 'manual')}")
     lines.append(f"- Samples analysed: {evidence.get('samples_analysed', 0)}")
     lines.append(f"- Anomalous metrics: {evidence.get('anomalous_metrics', 0)}")
@@ -918,6 +965,13 @@ def _evidence_markdown(results: Dict) -> str:
             "evidence at all**: with no edges, every metric has equal graph influence "
             "and identical outflow, so the order reflects only which metric deviated "
             "first and by how much. Widen the range or lower the Granger max lag."
+        )
+    elif support == "only one metric was unusual":
+        lines.append("")
+        lines.append(
+            "> **Nothing to compare.** Only one metric left its normal range, so there "
+            "was no second one it could have caused or been caused by. The programs "
+            "listed below are the best lead."
         )
     elif support == "pruned by topology":
         lines.append("")
@@ -997,6 +1051,8 @@ def generate_reports(
     ranked_tuples = []
     for rc in root_causes:
         explanation = {
+            "confidence": rc.get("confidence", ""),
+            "times_over_limit": rc.get("times_over_limit"),
             "out_edges": rc.get("downstream_effects", []),
             "components": rc.get("scores_breakdown", {}),
             "pagerank": rc.get("pagerank", 0.0),
@@ -1029,7 +1085,9 @@ def generate_reports(
 
     json_report = {
         "incident_id": incident_id,
-        "timestamp": datetime.now().isoformat() + "Z",
+        # With its real offset. This was local time with a "Z" appended, which
+        # says UTC and put every report hours away from when it was made.
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
         "failure_type": failure_type,
         "evidence_source": "local collected telemetry",
         # A real incident has no oracle, so the report states what the evidence
@@ -1042,6 +1100,7 @@ def generate_reports(
                 "metric": rc["metric"],
                 "composite_score": rc["composite_score"],
                 "confidence": rc["confidence"],
+                "times_over_limit": rc.get("times_over_limit"),
                 "scores_breakdown": rc.get("scores_breakdown", {}),
                 "downstream_effects": rc.get("downstream_effects", []),
                 "causal_chain": rc.get("causal_chain", []),

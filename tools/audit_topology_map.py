@@ -50,7 +50,9 @@ def main() -> int:
     incidents = [
         incident
         for incident in engine.detect_incidents(database, model, lookback_hours=24 * args.days)
-        if incident.duration_minutes * 2 >= floor
+        # The range analysed, not duration_minutes: a brief incident is
+        # analysed together with the readings before it.
+        if (incident.end - incident.start).total_seconds() / config.SYSTEM_CADENCE_S >= floor
     ]
     print(f"auditing {len(incidents)} analysable incidents ...\n")
 
@@ -81,11 +83,10 @@ def main() -> int:
             transition = f"{source} -> {target}"
             if source is None or target is None:
                 unknown_metric[cause if source is None else effect] += 1
-            # Two filters run between acceptance and the final graph, and
-            # conflating them misattributes the map's influence: cycles are
-            # broken inside CausalGraphBuilder.build() *before*
-            # refine_causal_graph() ever sees the edge. Ask the map directly
-            # rather than inferring its verdict from the survivors.
+            # Two filters run between acceptance and the final graph, the map
+            # first and then cycle-breaking, and conflating them misattributes
+            # the map's influence. Ask the map directly rather than inferring
+            # its verdict from the survivors.
             permitted = topology.is_path_possible(cause, effect)
             if (cause, effect) in survivors:
                 kept[transition] += 1

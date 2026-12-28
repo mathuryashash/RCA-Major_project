@@ -159,7 +159,7 @@ def check(current_version: str, *, conn=None, force: bool = False) -> UpdateStat
         if tag is None:
             return UpdateStatus(checked=False, reason=_friendly_reason(exc))
         payload = {"tag_name": tag, "html_url": f"{RELEASES_PAGE}/tag/{tag}"}
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError):
         return UpdateStatus(
             checked=False,
             reason=f"GitHub sent an unexpected reply. Check {RELEASES_PAGE} directly.",

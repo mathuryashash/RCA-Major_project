@@ -1,6 +1,7 @@
 """Train a baseline model from collected local telemetry."""
 
 import sys
+import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -8,9 +9,10 @@ from PySide6.QtWidgets import (
     QSpinBox, QPushButton, QProgressBar, QPlainTextEdit, QLabel,
 )
 
-from desktop.workers import TrainWorker, model_path
+from desktop.workers import BackgroundCall, TrainWorker, launch, model_path
 from pipeline import engine
 from telemetry import config
+from telemetry.analysis import required_samples
 
 
 def _slider_with_spinbox(minimum, maximum, default, layout, label, tooltip=None):
@@ -46,9 +48,9 @@ class Stage1View(QWidget):
         layout = QVBoxLayout(self)
 
         info = QLabel(
-            "Trains only on clean samples from the local telemetry collector. "
-            "Windows either side of a crash, a disk fault or a collector gap are excluded, "
-            "and the run must be uninterrupted — a model window cannot span a gap."
+            "Learns what is normal for this PC from its own clean recordings. Time around "
+            "a crash, a disk fault or a break in recording is left out. Breaks are fine: "
+            "the pieces between them add up."
         )
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -102,7 +104,7 @@ class Stage1View(QWidget):
         form.addRow("Estimated training time", self.estimate_label)
         # Window size changes how many training windows the history yields, so
         # re-evaluate the gate immediately rather than at the next 30s tick.
-        self.window_size_spin.valueChanged.connect(self.refresh_status)
+        self.window_size_spin.valueChanged.connect(self.request_refresh)
         self.epochs_spin.valueChanged.connect(self._refresh_estimate)
         self.params.setLayout(form)
         layout.addWidget(self.params)
@@ -128,12 +130,13 @@ class Stage1View(QWidget):
         self.log_console.setVisible(False)
         layout.addWidget(self.log_console, stretch=1)
 
-        self.refresh_status()
+        self._refreshing = None
+        self._refresh_again = False
+        self._next_refresh = 0.0
         self.set_advanced(bool(state.advanced_mode))
-        # ponytail: reads the samples table on the UI thread every 30s. Fine at
-        # ~1M rows/year; move to a QThread if the read ever becomes visible.
+        self.request_refresh()
         self._status_timer = QTimer(self)
-        self._status_timer.timeout.connect(self.refresh_status)
+        self._status_timer.timeout.connect(self._on_timer)
         self._status_timer.start(30_000)
 
     def set_advanced(self, enabled: bool):
@@ -171,8 +174,48 @@ class Stage1View(QWidget):
             f"{self.epochs_spin.value()} epochs)"
         )
 
+    def _on_timer(self):
+        if time.monotonic() >= self._next_refresh:
+            self.request_refresh()
+
+    def request_refresh(self, *_):
+        """Work out readiness off the UI thread, then show it.
+
+        It reads the whole history. On the UI thread that froze the window for
+        longer every week the collector ran, every thirty seconds.
+        """
+        if self._refreshing is not None:
+            self._refresh_again = True      # e.g. the window size moved meanwhile
+            return
+        window_size = self.window_size_spin.value()
+        self._refresh_started = time.monotonic()
+        call = BackgroundCall(
+            lambda: engine.baseline_readiness(config.db_path(), window_size=window_size))
+        # Bound methods, not lambdas: Qt drops these when the view is destroyed
+        # and runs them on the view's own thread.
+        call.done.connect(self._on_refreshed)
+        call.failed.connect(self._on_refresh_failed)
+        self._refreshing = launch(call)
+
+    def _on_refreshed(self, readiness):
+        self._show_readiness(readiness)
+        self._refresh_finished()
+
+    def _on_refresh_failed(self, reason: str):
+        self._show_no_data(reason)
+        self._refresh_finished()
+
+    def _refresh_finished(self):
+        self._refreshing = None
+        # Never spend more than about a twentieth of the time refreshing.
+        took = time.monotonic() - self._refresh_started
+        self._next_refresh = time.monotonic() + 20 * took
+        if self._refresh_again:
+            self._refresh_again = False
+            self.request_refresh()
+
     def refresh_status(self):
-        """Show real collection progress and gate training on it."""
+        """The same, waiting for the answer."""
         try:
             # Readiness must be judged at the window size training will use.
             # Evaluating the default while training used the slider let the
@@ -181,39 +224,46 @@ class Stage1View(QWidget):
                 config.db_path(), window_size=self.window_size_spin.value()
             )
         except Exception as exc:  # noqa: BLE001 - no collector yet is a normal state
-            # This is the first thing a new user sees, and it used to be the
-            # worst: an instruction to run `python -m telemetry install`, which
-            # someone who downloaded a packaged ZIP has no Python to run, sat
-            # beside a raw sqlite error string. Two ways of saying "broken" to
-            # a person whose installation is working exactly as intended.
-            self.clean_days_label.setText("nothing collected yet")
-            self.uninterrupted_label.setText("—")
-            self.current_run_label.setText("—")
-            if getattr(sys, "frozen", False):
-                self.remaining_label.setText(
-                    "Collection starts on its own — check back in about a day."
-                )
-                self.status_label.setText(
-                    "Waiting for the first samples. The collector runs in the "
-                    "background and needs roughly 21 hours of quiet history "
-                    "before there is enough to learn from."
-                )
-                self.readiness_label.setObjectName("readinessNeutral")
-                self.readiness_label.setText(
-                    "\U0001F7E1 Not ready yet — LocalRCA needs about a day of "
-                    "quiet background use before it has enough to learn from."
-                )
-            else:
-                self.remaining_label.setText(
-                    "start the collector:  python -m telemetry install"
-                )
-                self.status_label.setText(f"No database yet ({exc})")
-                self.readiness_label.setObjectName("readinessNeutral")
-                self.readiness_label.setText("Collector not started yet.")
-            self._repolish(self.readiness_label)
-            self.train_button.setEnabled(False)
-            return
+            self._show_no_data(str(exc))
+        else:
+            self._show_readiness(readiness)
 
+    def _show_no_data(self, reason: str):
+        """Nothing readable yet: the normal state just after installing."""
+        # This is the first thing a new user sees, and it used to be the
+        # worst: an instruction to run `python -m telemetry install`, which
+        # someone who downloaded a packaged ZIP has no Python to run, sat
+        # beside a raw sqlite error string. Two ways of saying "broken" to
+        # a person whose installation is working exactly as intended.
+        self.clean_days_label.setText("nothing collected yet")
+        self.uninterrupted_label.setText("—")
+        self.current_run_label.setText("—")
+        if getattr(sys, "frozen", False):
+            self.remaining_label.setText(
+                "Collection starts on its own — check back after about half a day of use."
+            )
+            self.status_label.setText(
+                "Waiting for the first samples. The collector runs in the "
+                "background and needs about "
+                f"{required_samples() * config.SYSTEM_CADENCE_S / 3600:.0f} hours of "
+                "ordinary use before there is enough to learn from."
+            )
+            self.readiness_label.setObjectName("readinessNeutral")
+            self.readiness_label.setText(
+                "\U0001F7E1 Not ready yet — LocalRCA needs about half a day of "
+                "quiet background use before it has enough to learn from."
+            )
+        else:
+            self.remaining_label.setText(
+                "start the collector:  python -m telemetry install"
+            )
+            self.status_label.setText(f"No database yet ({reason})")
+            self.readiness_label.setObjectName("readinessNeutral")
+            self.readiness_label.setText("Collector not started yet.")
+        self._repolish(self.readiness_label)
+        self.train_button.setEnabled(False)
+
+    def _show_readiness(self, readiness):
         self.clean_days_label.setText(
             f"{readiness.clean_samples:,} samples ({readiness.clean_days:.2f} days)"
         )
@@ -228,15 +278,18 @@ class Stage1View(QWidget):
         # A percentage, not just a countdown. The first day of this application
         # is otherwise a screen that says "wait" and never visibly moves, which
         # is indistinguishable from one that has stopped working.
-        collected = min(readiness.current_run_samples, readiness.required_samples)
-        share = 100.0 * collected / max(readiness.required_samples, 1)
+        #
+        # Counted in training windows, which is what opens the gate. It used to
+        # track the current unbroken run, so each sleep or restart sent it back
+        # to 0% beside a countdown that had not moved.
+        share = min(100.0, 100.0 * readiness.total_windows / max(readiness.required_windows, 1))
 
         if readiness.ready:
             self.remaining_label.setText("ready to train")
             self.readiness_label.setObjectName("readinessGood")
             self.readiness_label.setText(
-                "\U0001F7E2 Ready to train — you have enough clean, uninterrupted "
-                "history to build a baseline."
+                "\U0001F7E2 Ready to train — you have enough clean history to "
+                "build a baseline."
             )
         elif readiness.hours_remaining < 24:
             self.remaining_label.setText(
@@ -285,7 +338,7 @@ class Stage1View(QWidget):
         self.worker.progress.connect(self._on_progress)
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
-        self.worker.start()
+        launch(self.worker)
 
     def _on_progress(self, pct, message):
         self.log_console.setVisible(True)
@@ -302,7 +355,7 @@ class Stage1View(QWidget):
         self.state.model_trained = True
         self.log_console.appendPlainText(f"Trained in {elapsed:.1f}s from {len(baseline):,} clean samples and {len(features)} features.")
         self.worker = None
-        self.refresh_status()
+        self.request_refresh()
         self.model_trained.emit()
 
     def _on_failed(self, message):
@@ -310,4 +363,4 @@ class Stage1View(QWidget):
         self.status_label.setText(f"Failed: {message}")
         self.log_console.appendPlainText(f"ERROR: {message}")
         self.worker = None
-        self.refresh_status()
+        self.request_refresh()

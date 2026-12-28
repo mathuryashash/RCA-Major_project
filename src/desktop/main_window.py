@@ -1,8 +1,10 @@
 """Main window — tab shell wiring Stage 1 and Stage 2 views together."""
 
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QScrollArea, QSizePolicy, QTabWidget, QLabel, QHBoxLayout,
     QVBoxLayout, QWidget, QCheckBox, QFileDialog, QMessageBox, QPushButton,
@@ -167,6 +169,11 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(_scrollable(self.data_view), "Captured Data")
         self.tabs.addTab(_scrollable(self.stage1), "1 — Baseline && Training")
         self.tabs.addTab(_scrollable(self.stage2), "2 — Run RCA Inference")
+        for index in range(self.tabs.count()):
+            QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self,
+                      activated=partial(self.tabs.setCurrentIndex, index))
+            self.tabs.setTabToolTip(index, f"Ctrl+{index + 1}")
+        QShortcut(QKeySequence.Refresh, self, activated=self._refresh_current)
         layout.addWidget(self.tabs)
 
         self.setCentralWidget(central)
@@ -188,6 +195,25 @@ class MainWindow(QMainWindow):
         # Apply the persisted mode once every view exists, then let the
         # toggle drive it live from here on.
         self._apply_advanced_mode(self.advanced_toggle.isChecked())
+
+    def _refresh_current(self):
+        """F5: re-read whichever tab is showing."""
+        view = self.tabs.currentWidget().widget()
+        if view is self.stage2:
+            if view.refresh_button.isEnabled():
+                view.refresh_button.click()
+        else:
+            view.request_refresh()
+
+    def closeEvent(self, event):
+        """Ask running work to stop, so nothing is torn down underneath it."""
+        from desktop import workers
+
+        for worker in workers.still_running():
+            worker.requestInterruption()
+            if hasattr(worker, "cancel"):
+                worker.cancel()
+        super().closeEvent(event)
 
     def export_diagnostics(self) -> Path | None:
         """Ask where to save the diagnostics zip, write it, report the result."""

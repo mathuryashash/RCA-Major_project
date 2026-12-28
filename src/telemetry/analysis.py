@@ -1,10 +1,12 @@
 """Read and prepare collected telemetry for model training and RCA."""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Iterable
 
+import numpy as np
 import pandas as pd
 
 from . import config
@@ -16,6 +18,8 @@ MODELLED_COLUMNS = (
     "net_sent_bps", "net_recv_bps", "process_count", "battery_pct",
     "battery_drain_rate", "power_plugged",
 )
+#: Everything clean_baseline and training look at.
+BASELINE_COLUMNS = ("elapsed_ms", *MODELLED_COLUMNS)
 #: Derived from the collector allowlist so the two cannot drift apart.
 BAD_EVENT_IDS = {
     event_id
@@ -29,6 +33,34 @@ BAD_EVENT_IDS = {
 #: (WindowsUpdateClient, MsiInstaller) are deliberately NOT here: they are
 #: change events, the laptop analogue of a deployment, not failures.
 BAD_EVENT_PROVIDERS = {"Microsoft-Windows-WHEA-Logger"}
+
+
+#: What each modelled column is called in the interface and in reports.
+METRIC_NAMES = {
+    "cpu_pct": "CPU use", "cpu_pct_max_core": "Busiest CPU core",
+    "cpu_freq_mhz": "CPU speed", "cpu_freq_ratio": "CPU speed vs maximum",
+    "mem_pct": "Memory use", "mem_available_mb": "Free memory",
+    "swap_pct": "Swap use", "swap_used_bytes": "Swap in use", "swap_used_delta": "Swap change",
+    "disk_read_bps": "Disk reads", "disk_write_bps": "Disk writes",
+    "disk_busy_pct": "Disk busy time", "disk_free_pct": "Free disk space",
+    "net_sent_bps": "Network upload", "net_recv_bps": "Network download",
+    "process_count": "Running processes", "battery_pct": "Battery charge",
+    "battery_drain_rate": "Battery drain", "power_plugged": "Mains power",
+}
+
+
+def metric_name(column: str) -> str:
+    """"Disk writes (disk_write_bps)": readable, and still traceable to the data."""
+    name = METRIC_NAMES.get(column)
+    return f"{name} ({column})" if name else column
+
+
+def local_time(moment, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    """A stored UTC time as the clock on this PC showed it."""
+    stamp = pd.Timestamp(moment)
+    if stamp.tzinfo is None:
+        stamp = stamp.tz_localize("UTC")
+    return stamp.floor("us").to_pydatetime().astimezone().strftime(fmt)
 
 
 def is_bad_event(event_id, provider) -> bool:
@@ -91,6 +123,12 @@ class BaselineStatus:
         return self.days_remaining * 24.0
 
 
+#: A brief wobble just over the limit is the commonest detection and the least
+#: useful; these decide which incidents are listed before the rest.
+NOTABLE_MINUTES = 10.0
+NOTABLE_PEAK = 3.0
+
+
 @dataclass(frozen=True)
 class Incident:
     """An observed window worth explaining."""
@@ -100,18 +138,40 @@ class Incident:
     trigger: str          # "detector" or "event"
     label: str
     severity: float = 0.0
+    #: The metric furthest over its own limit, and by how many times.
+    peak_metric: str = ""
+    peak: float = 0.0
+    #: When the trouble itself began and ended, if the range was widened to
+    #: hold enough readings. ``start``/``end`` are always the range to analyse.
+    began: pd.Timestamp | None = None
+    ended: pd.Timestamp | None = None
+
+    @property
+    def onset(self) -> pd.Timestamp:
+        return self.began if self.began is not None else self.start
 
     @property
     def duration_minutes(self) -> float:
-        return (self.end - self.start).total_seconds() / 60.0
+        ended = self.ended if self.ended is not None else self.end
+        return (ended - self.onset).total_seconds() / 60.0
+
+    @property
+    def notable(self) -> bool:
+        """Worth showing first: a Windows fault, or trouble that lasted or was large."""
+        return (self.trigger == "event" or self.duration_minutes >= NOTABLE_MINUTES
+                or self.peak >= NOTABLE_PEAK)
 
 
 def load_samples(
     path: Path | str | None = None,
     start_ts: int | None = None,
     end_ts: int | None = None,
+    columns: Iterable[str] | None = None,
 ) -> pd.DataFrame:
     """Return collector samples in timestamp order with real datetimes.
+
+    ``columns`` limits what is read. The table holds 31 channels and training
+    uses 21 of them, including one text column that is slow to load.
 
     ``ts`` is the table's INTEGER PRIMARY KEY, so a ``WHERE`` on it is an
     indexed range seek, not a scan. Every RCA-time caller already knows the
@@ -123,6 +183,8 @@ def load_samples(
     readiness) simply omit both bounds and get today's behaviour.
     """
     query = "SELECT * FROM samples"
+    if columns is not None:
+        query = f"SELECT {', '.join(dict.fromkeys(('ts', *columns)))} FROM samples"
     clauses = []
     params: list[int] = []
     if start_ts is not None:
@@ -266,6 +328,35 @@ def load_process_attribution(
                   .reset_index(drop=True))
 
 
+#: Per database: what `_history` had counted up to its newest sample.
+_HISTORY: dict[str, dict] = {}
+
+
+def _history(connection: sqlite3.Connection, db: Path) -> dict | None:
+    """Sample count, breaks and lost time, reading only rows not seen before.
+
+    Rows are only ever added at the end or purged from the start, so the totals
+    can be carried forward. Re-reading every timestamp twice a minute made this
+    slower each day the collector ran.
+    """
+    first, last = connection.execute("SELECT MIN(ts), MAX(ts) FROM samples").fetchone()
+    if first is None:
+        return None
+    known = _HISTORY.get(str(db))
+    if known is None or known["first"] != first or known["last"] > last:
+        known = {"first": first, "last": first, "samples": 1, "breaks": 0, "lost_s": 0.0}
+    times = np.array([row[0] for row in connection.execute(
+        "SELECT ts FROM samples WHERE ts >= ? ORDER BY ts", (known["last"],))])
+    steps = np.diff(times)
+    missed = steps > config.gap_threshold_s()
+    _HISTORY[str(db)] = known = {
+        "first": first, "last": last, "samples": known["samples"] + len(steps),
+        "breaks": known["breaks"] + int(missed.sum()),
+        "lost_s": known["lost_s"] + float(steps[missed].sum()),
+    }
+    return known
+
+
 def store_summary(path: Path | str | None = None) -> dict:
     """Counts, span and disk size of the collected store, for the data view."""
     db = Path(path or config.db_path())
@@ -293,41 +384,38 @@ def store_summary(path: Path | str | None = None) -> dict:
     summary["size_bytes"] += summary["quarantined_bytes"]
     connection = sqlite3.connect(str(db))
     try:
-        for table in ("samples", "events", "proc_samples"):
+        for table in ("events", "proc_samples"):
             summary[table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         summary["gaps"] = connection.execute("SELECT COUNT(*) FROM collection_gaps").fetchone()[0]
-        bounds = connection.execute("SELECT MIN(ts), MAX(ts) FROM samples").fetchone()
-        if bounds and bounds[0]:
-            summary["first_ts"] = pd.to_datetime(bounds[0], unit="s", utc=True)
-            summary["last_ts"] = pd.to_datetime(bounds[1], unit="s", utc=True)
+        history = _history(connection, db)
+        if history:
+            summary["samples"] = history["samples"]
+            summary["first_ts"] = pd.to_datetime(history["first"], unit="s", utc=True)
+            summary["last_ts"] = pd.to_datetime(history["last"], unit="s", utc=True)
 
             # Sampling gaps are derived from timestamps, never stored. The
             # collection_gaps table only records Event Log watermark resets, so
             # reporting it as "coverage gaps" claimed unbroken collection while
             # the sample series was actually in pieces.
-            span_s = bounds[1] - bounds[0]
+            span_s = history["last"] - history["first"]
             expected = int(span_s / config.SYSTEM_CADENCE_S) + 1 if span_s else summary["samples"]
             summary["expected_samples"] = expected
             summary["coverage_pct"] = (100.0 * summary["samples"] / expected) if expected else 0.0
 
-            times = pd.Series([
-                row[0] for row in connection.execute("SELECT ts FROM samples ORDER BY ts")
-            ])
-            deltas = times.diff()
-            missed = deltas > config.gap_threshold_s()
-            summary["sampling_gaps"] = int(missed.sum())
-            summary["gap_hours"] = float(deltas[missed].sum() / 3600.0)
+            summary["sampling_gaps"] = history["breaks"]
+            summary["gap_hours"] = history["lost_s"] / 3600.0
         row = connection.execute("SELECT * FROM samples ORDER BY ts DESC LIMIT 1").fetchone()
         if row:
             names = [description[0] for description in connection.execute("SELECT * FROM samples LIMIT 1").description]
             summary["latest"] = dict(zip(names, row))
 
-            # Availability is a property of the store, not of one row. Rate
+            # Availability is judged over the last week or so, not one row. Rate
             # channels are NULL on the first tick after a start or a gap, so
             # judging from the newest row alone would report a working channel
             # as unsupported by the hardware.
             counts = connection.execute(
-                "SELECT " + ", ".join(f'COUNT("{name}")' for name in names) + " FROM samples"
+                "SELECT " + ", ".join(f'COUNT("{name}")' for name in names)
+                + " FROM (SELECT * FROM samples ORDER BY ts DESC LIMIT 20000)"
             ).fetchone()
             summary["available"] = {
                 name for name, count in zip(names, counts) if count
@@ -355,11 +443,17 @@ def clean_baseline(samples: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
     usable = usable.dropna(subset=required)
     if events.empty:
         return usable
-    bad = events.loc[_bad_event_mask(events), "timestamp"]
-    excluded = pd.Series(False, index=usable.index)
-    for timestamp in bad:
-        excluded |= usable["timestamp"].between(timestamp - timedelta(minutes=60), timestamp + timedelta(minutes=15))
-    return usable.loc[~excluded].reset_index(drop=True)
+    bad = events.loc[_bad_event_mask(events), "timestamp"].sort_values()
+    if bad.empty:
+        return usable.reset_index(drop=True)
+    # A row is excluded if any fault falls between 15 minutes before it and 60
+    # minutes after. With the faults sorted that is one lookup per row, where
+    # comparing every row against every fault grew with both histories.
+    faults = bad.to_numpy(dtype="datetime64[ns]")
+    rows = usable["timestamp"].to_numpy(dtype="datetime64[ns]")
+    first = np.searchsorted(faults, rows - np.timedelta64(15, "m"), side="left")
+    past = np.searchsorted(faults, rows + np.timedelta64(60, "m"), side="right")
+    return usable.loc[first == past].reset_index(drop=True)
 
 
 def modelled_features(samples: pd.DataFrame) -> list[str]:
@@ -367,19 +461,24 @@ def modelled_features(samples: pd.DataFrame) -> list[str]:
     return [column for column in MODELLED_COLUMNS if column in samples and samples[column].notna().any()]
 
 
+def varying_features(samples: pd.DataFrame) -> list[str]:
+    """Modelled columns that actually change.
+
+    A channel that never moved teaches the model nothing, and its error limit
+    is calibrated on numerical noise -- so noise is what later crosses it. That
+    is how a PC with no battery had `battery_drain_rate` named as a suspect.
+    """
+    features = modelled_features(samples)
+    return [column for column in features if samples[column].nunique() > 1] or features
+
+
 def baseline_status(
     samples: pd.DataFrame, events: pd.DataFrame, window_size: int = DEFAULT_WINDOW_SIZE
 ) -> BaselineStatus:
-    """Report training readiness against the uninterrupted-segment requirement.
+    """Report whether there are enough training windows, and how long until there are.
 
-    Readiness deliberately keys off the longest gap-free segment rather than the
-    total clean count: training rejects fragmented history, so reporting "ready"
-    on the total would promise a training run that then fails.
-
-    The time remaining is measured from the CURRENT run, not the longest one.
-    A longer segment further back is closed -- it can never grow -- so counting
-    down from it reports an arrival time that will not happen. After several
-    collector restarts the two diverge sharply.
+    Windows are counted across every gap-free segment, exactly as training
+    builds them, so "ready" here means the training run will accept the data.
     """
     clean = clean_baseline(samples, events)
     days = len(clean) * config.SYSTEM_CADENCE_S / 86400
@@ -451,10 +550,44 @@ def merge_incidents(incidents: list[Incident], merge_gap_minutes: int = 5) -> li
                 trigger="event" if "event" in (last.trigger, incident.trigger) else last.trigger,
                 label=last.label if last.trigger == "event" else incident.label,
                 severity=max(last.severity, incident.severity),
+                peak_metric=max(last, incident, key=lambda i: i.peak).peak_metric,
+                peak=max(last.peak, incident.peak),
             )
         else:
             merged.append(incident)
     return merged
+
+
+#: Samples an analysis should cover: 20 minutes. Granger needs 17 at the
+#: default lag, and a brief spike on its own holds about 12, so half of all
+#: incidents used to come back "too short to test" with the missing readings
+#: sitting in the database just before them.
+ANALYSIS_SAMPLES = 40
+
+
+def with_lead_up(incident: Incident, samples: pd.DataFrame, minimum: int = ANALYSIS_SAMPLES) -> Incident:
+    """Extend a short incident to ``minimum`` samples, backwards first.
+
+    Causes come before effects, so the readings leading up to the trouble are
+    the ones worth adding. Never crosses a collector gap; near one, the window
+    grows forwards instead, or stays as short as the data makes it.
+    """
+    best = None
+    for segment in contiguous_windows(samples, minimum_samples=1):
+        inside = np.flatnonzero(segment["timestamp"].between(incident.start, incident.end))
+        if len(inside) and (best is None or len(inside) > len(best[1])):
+            best = (segment, inside)
+    if best is None or len(best[1]) >= minimum:
+        return incident
+    segment, inside = best
+    first, last = int(inside[0]), int(inside[-1])
+    start = max(0, last - minimum + 1)
+    end = min(len(segment) - 1, start + minimum - 1)
+    return replace(
+        incident, began=incident.onset, ended=incident.end,
+        start=min(incident.start, segment["timestamp"].iloc[min(start, first)]),
+        end=max(incident.end, segment["timestamp"].iloc[max(end, last)]),
+    )
 
 
 def contiguous_windows(samples: pd.DataFrame, minimum_samples: int = 60) -> list[pd.DataFrame]:

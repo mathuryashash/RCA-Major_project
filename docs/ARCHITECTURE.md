@@ -69,10 +69,6 @@ src/
 ├── models/
 │   └── lstm_autoencoder.py    The detector
 │
-├── anomaly_detection/
-│   ├── anomaly_scorer.py      Thresholds, scoring
-│   └── ensemble_detector.py   Optional secondary detector
-│
 ├── causal_inference/
 │   ├── causal_engine.py       Granger, FDR, effect size, ranking
 │   └── dynamic_graph.py       Graph refinement

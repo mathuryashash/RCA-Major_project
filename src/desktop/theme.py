@@ -44,6 +44,30 @@ QMainWindow, QWidget {{
     font-size: 11pt;
 }}
 
+/* The rule above matches every widget, so labels, sliders and checkboxes each
+   painted a dark rectangle over the panel they sit on. */
+QLabel, QCheckBox, QSlider {{ background: transparent; }}
+
+/* Drawn here because giving QCheckBox a border below hands the whole control to
+   the stylesheet, and an unchecked box was then invisible on this background. */
+QCheckBox::indicator {{
+    width: 14px;
+    height: 14px;
+    border: 1px solid {TEXT_MUTED};
+    border-radius: 3px;
+    background: {SURFACE};
+}}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+
+QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 0; }}
+QScrollBar::handle {{ background: rgba(139, 148, 158, 0.55); border-radius: 4px; margin: 2px; }}
+QScrollBar::handle:vertical {{ min-height: 28px; }}
+QScrollBar::handle:horizontal {{ min-width: 28px; }}
+QScrollBar::handle:hover {{ background: {TEXT_MUTED}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+
 /* Tabs read as one surface with their pane: no pane border, and the selected
    tab shares the pane's background so the two visually connect. */
 QTabWidget::pane {{
@@ -277,7 +301,7 @@ QPushButton#primaryAction:focus {{
     border: 2px solid {TEXT};
 }}
 QTabBar::tab:focus {{ border: 2px solid {ACCENT}; }}
-QTableWidget:focus, QPlainTextEdit:focus {{ border: 1px solid {ACCENT}; }}
+QTableWidget:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {ACCENT}; }}
 
 /* The two controls the button pass missed: measured at 0 changed pixels
    between focused and blurred, against 1573 on a QPlainTextEdit. The checkbox

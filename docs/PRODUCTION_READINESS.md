@@ -208,7 +208,7 @@ dedicated QA environment.
 pause, contrast fixes, visible focus.
 
 **Gaps:**
-- The first 21 hours are dead time. The app says so but offers nothing to do.
+- The first 10.5 hours are dead time. The app says so but offers nothing to do.
 - Nothing tells the user an incident happened. They have to open the app and
   press Find Incidents. The tool only helps people who already suspect
   something went wrong.

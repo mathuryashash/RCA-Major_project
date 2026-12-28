@@ -41,11 +41,13 @@ stored only if you ask for it, and is redacted for paths, usernames, URLs and
 email addresses first.</p>
 
 <p><b>Where it goes:</b> a database on this machine at
-<code>{config.db_path()}</code>. Nothing is uploaded. The application makes no
-network connections. Readings are kept {config.SAMPLE_RETENTION_DAYS} days,
+<code>{config.db_path()}</code>. Nothing is uploaded, and the recorder never uses
+the network. The app contacts github.com only if you press <b>Check for
+updates</b>, and asks you first. Readings are kept {config.SAMPLE_RETENTION_DAYS} days,
 process samples {config.PROC_RETENTION_DAYS} days, events
 {config.EVENT_RETENTION_DAYS} days, and the application-name record
-{config.FOREGROUND_APP_RETENTION_DAYS} days.</p>
+{config.FOREGROUND_APP_RETENTION_DAYS} days. Reports you generate name the
+programs that were running and are kept until you delete them.</p>
 
 <p><b>One honest caveat about those limits.</b> Old data is removed by the
 collector while it runs. If you stop it — with <code>uninstall</code>, which

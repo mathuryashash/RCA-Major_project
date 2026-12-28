@@ -5,6 +5,55 @@ from PySide6.QtCore import QThread, Signal
 from pipeline import engine
 from telemetry import config
 
+#: Every thread this app has started and that may still be running. Qt aborts
+#: the whole process if a QThread object is destroyed mid-run, which is what
+#: dropping the last reference in a "finished" handler, or closing the window
+#: during an analysis, used to risk.
+_LIVE: set = set()
+
+
+def launch(worker: QThread) -> QThread:
+    """Start a worker and hold it until it has really finished."""
+    # Pruned here, on the UI thread, and never from the thread's own signal.
+    _LIVE.difference_update([w for w in _LIVE if w.isFinished()])
+    _LIVE.add(worker)
+    worker.start()
+    return worker
+
+
+def still_running() -> list:
+    return [worker for worker in _LIVE if worker.isRunning()]
+
+
+class Cancelled(Exception):
+    """The user closed the window; unwind without reporting an error."""
+
+
+def _reporter(worker):
+    """A progress callback that also notices a request to stop."""
+    def report(percent: int, message: str) -> None:
+        if worker.isInterruptionRequested():
+            raise Cancelled()
+        worker.progress.emit(percent, message)
+    return report
+
+
+class BackgroundCall(QThread):
+    """Run one function off the UI thread and hand back what it returned."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, function, parent=None):
+        super().__init__(parent)
+        self._function = function
+
+    def run(self):
+        try:
+            self.done.emit(self._function())
+        except Exception as exc:  # noqa: BLE001 - reported to the view
+            self.failed.emit(str(exc) or type(exc).__name__)
+
 
 def model_path():
     """Single definition of where the trained artifact lives."""
@@ -30,10 +79,12 @@ class TrainWorker(QThread):
             baseline, features, detector, scaler = engine.train_from_real_telemetry(
                 config.db_path(), model_path(),
                 epochs=self.epochs, window_size=self.window_size,
-                progress=self.progress.emit,
+                progress=_reporter(self),
             )
             self.progress.emit(100, "Model trained from collected telemetry")
             self.finished_ok.emit((baseline, features, detector, scaler, time.time() - started))
+        except Cancelled:
+            pass
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
 
@@ -94,7 +145,7 @@ class InferenceWorker(QThread):
                 config.db_path(), model_path(),
                 hours=self.hours, max_lag=self.max_granger_lag,
                 start=self.window_start, end=self.window_end, trigger=self.trigger,
-                progress=self.progress.emit,
+                progress=_reporter(self),
             )
             if not payload["active_anomalies"]:
                 self.empty.emit("No anomalies were detected in this observed window.")
@@ -107,5 +158,7 @@ class InferenceWorker(QThread):
             payload["report"] = report
             self.progress.emit(100, "RCA complete")
             self.finished_ok.emit(payload)
+        except Cancelled:
+            pass
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))

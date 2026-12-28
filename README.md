@@ -60,7 +60,7 @@ produced.
 | **Baseline** | Windows around crashes, disk faults and collector gaps are excluded. A model window may never span a gap. |
 | **Detection** | LSTM autoencoder; reconstruction error past the 99th percentile flags an anomaly. |
 | **Incidents** | Discovered, not supplied — from runs of anomalous samples, or from an Event Log fault. |
-| **Causality** | Granger tests, corrected with Benjamini–Hochberg FDR plus a 5% effect-size floor. |
+| **Causality** | Granger tests, corrected with Benjamini–Hochberg FDR (and for the choice of lag), plus a 10% effect-size floor. |
 | **Topology** | Edges pruned to physically plausible subsystem pairs, so `net_recv_bps → mem_pct` cannot be inferred. |
 | **Ranking** | Multi-factor scoring: causal outflow, temporal priority, inflow, severity, PageRank. |
 | **Attribution** | Per-process deltas name the program that consumed the resource. |
@@ -83,6 +83,11 @@ incidents the detector found        175   100%
 ...long enough for Granger to test   92    53%
 ...that produced any causal edge     29    17%
 ```
+
+*(Measured with v1.5.5. Since then a short incident is analysed together with the
+20 minutes of readings leading up to it, so none is too short to test. On one
+week of 101 incidents, 49 used to be untestable and now 0 are; 18 get a causal
+link instead of 14, with a stricter test. See `docs/AUDIT_2026-12.md`.)*
 
 **Roughly one in six.** That is the honest headline, and it is deliberately
 the unflattering denominator — 31.5% is the share of *analysable* incidents,
@@ -164,8 +169,8 @@ To stop collection and erase all local data, run
 This erases the whole data directory — not only the collected telemetry, but
 the **trained model and every generated report** — and removes the startup
 entry, so collection does not resume at the next logon until you run `install`
-again. Retraining needs a fresh baseline, which takes about 21 hours of
-collection.
+again. Retraining needs a fresh baseline, which takes about 10.5 hours of
+clean collection.
 
 Collection is stopped and the startup entry removed *before* the data is
 erased. So if the collector does not release the database within 35 seconds,
@@ -190,8 +195,8 @@ python -m telemetry install          # runs at every logon
 python -m telemetry status           # consent, schedule, samples so far
 ```
 
-Training needs **2,512 uninterrupted clean samples** — about 21 hours at the
-30-second cadence. `status` reports progress, and the app shows hours remaining.
+Training needs **250 clean windows** — 1,262 samples, or about 10.5 hours at the
+30-second cadence, which may be spread over several sessions. `status` reports progress, and the app shows hours remaining.
 
 ### 2. Train and analyse
 
@@ -330,7 +335,6 @@ src/
 │   ├── analysis.py      #   baseline selection, gaps, incidents
 │   └── schedule.py      #   autostart registration
 ├── models/              # LSTM autoencoder
-├── anomaly_detection/   # active ensemble detector
 ├── causal_inference/    # Granger-based causal engine and topology prior
 ├── reporting/           # RCA report generation
 ├── pipeline/            # shared GUI-agnostic engine
@@ -378,19 +382,18 @@ Stated plainly, because you would be running this on your own machine.
 - **No fault has been tested whose cause is not also the loudest metric**, so a
   correct causal answer and a correct severity answer are not yet
   distinguishable.
-- **The subsystem map is hand-written and one-directional.** It is a strict
-  order `power, process → cpu → memory → disk → network`, so `network` is a
-  sink and nothing can be reported as caused by network activity. It rejects
-  26% of pairs the statistics accept, including `network → disk` — a download
-  writing to disk — which is the strongest relationship measured anywhere in
-  this project.
+- **The subsystem map is hand-written.** Its order is
+  `power, process → cpu → memory → disk ⇄ network`, and a link against it is
+  dropped however strong the statistics are. `network → disk` (a download
+  writing to disk) was missing until December 2026, although it is the
+  strongest relationship measured in this project.
 
 **Behaviour**
 
 - **It declines to explain more often than it explains** (§ above): about one
   incident in six gets a causal chain. That is the design working, not failing,
   but it is worth knowing before you install it.
-- **The first day is empty.** ~21 hours of clean collection are needed before
+- **The first half-day is empty.** ~10.5 hours of clean collection are needed before
   training unlocks, and there is no sample dataset to explore meanwhile.
 - **Interface defects are not reachable by the test suite** in the form a user
   meets them — 130 tests pass with the layout correct and with it visibly

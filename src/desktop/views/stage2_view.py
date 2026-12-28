@@ -6,15 +6,16 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QFormLayout, QSpinBox,
     QPushButton, QProgressBar, QLabel, QTableWidget, QTableWidgetItem,
-    QTabWidget, QFileDialog, QPlainTextEdit, QComboBox, QDateTimeEdit,
-    QHeaderView, QSizePolicy,
+    QTabWidget, QFileDialog, QTextEdit, QComboBox, QDateTimeEdit,
+    QCheckBox, QHeaderView, QSizePolicy,
 )
 
 from desktop.theme import TEXT_MUTED
-from desktop.workers import DetectIncidentsWorker, InferenceWorker, model_path
+from desktop.workers import DetectIncidentsWorker, InferenceWorker, launch, model_path
 from desktop.views.graph_panel import FigurePanel
 from pipeline import engine
 from pipeline.visualizations import build_timeline_figure, draw_causal_graph
+from telemetry.analysis import METRIC_NAMES, local_time, metric_name
 
 CUSTOM_RANGE = "Custom range …"
 
@@ -38,9 +39,21 @@ class Stage2View(QWidget):
         self.incident_combo.currentIndexChanged.connect(self._on_incident_changed)
         self.refresh_button = QPushButton("Find Incidents")
         self.refresh_button.clicked.connect(self._on_refresh_incidents)
+        # Recordings are kept a year; looking back was fixed at one week.
+        self.period_combo = QComboBox()
+        self.period_combo.setAccessibleName("How far back to look")
+        for label, days in (("Last 7 days", 7), ("Last 30 days", 30), ("Last 90 days", 90)):
+            self.period_combo.addItem(label, days)
         incident_row.addWidget(self.incident_combo, stretch=3)
+        incident_row.addWidget(self.period_combo)
         incident_row.addWidget(self.refresh_button, stretch=1)
         form.addRow("Detected incident", incident_row)
+
+        self._incidents = []
+        self.show_all = QCheckBox("Also show brief, mild ones")
+        self.show_all.setVisible(False)
+        self.show_all.toggled.connect(self._fill_incidents)
+        form.addRow("", self.show_all)
 
         # Simple mode's job here is to point at an incident, not to type
         # timestamps or reason about Granger lag. The picker above stays
@@ -68,7 +81,7 @@ class Stage2View(QWidget):
             "tested at all."
         )
         form.addRow("Granger Max Lag", self.lag_spin)
-        self.advanced_config_rows = [1, 2, 3]  # after "Detected incident" (row 0)
+        self.advanced_config_rows = [2, 3, 4]  # after the incident picker's two rows
 
         self.estimate_label = QLabel("—")
         self.estimate_label.setWordWrap(True)
@@ -100,6 +113,9 @@ class Stage2View(QWidget):
         # deep while the default view showed a table of four-decimal scores
         # whose own threshold for a meaningful difference is 0.01.
         self.verdict = QLabel("")
+        # Named from the start: Qt works out a label's padding when it is first
+        # styled, so naming it later coloured the box and lost the padding.
+        self.verdict.setObjectName("verdictUntested")
         self.verdict.setWordWrap(True)
         self.verdict.setVisible(False)
         self.verdict.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -108,7 +124,7 @@ class Stage2View(QWidget):
         self.results_tabs = QTabWidget()
         self.root_cause_table = QTableWidget()
         self.root_cause_table.setColumnCount(6)
-        self.root_cause_table.setHorizontalHeaderLabels(["Rank", "Metric", "Score", "Confidence", "Outflow", "Downstream"])
+        self.root_cause_table.setHorizontalHeaderLabels(["Rank", "Metric", "Score", "Evidence", "Outflow", "Led to"])
         # Fill the panel rather than leaving the columns huddled on the left,
         # and let the last column take the slack.
         header = self.root_cause_table.horizontalHeader()
@@ -163,7 +179,8 @@ class Stage2View(QWidget):
         self.timeline_view.show_placeholder(
             "The anomaly timeline appears here after an analysis."
         )
-        self.report_text = QPlainTextEdit()
+        self.report_text = QTextEdit()
+        self.report_text.setAccessibleName("Incident report")
         self.report_text.setReadOnly(True)
         self.results_tabs.addTab(self.report_text, "Report")
         layout.addWidget(self.results_tabs, stretch=1)
@@ -183,15 +200,14 @@ class Stage2View(QWidget):
         The incident picker, verdict sentence and Run button stay visible in
         both modes -- picking "what happened" and reading "what's likely
         wrong" is the whole simple-mode task. Score and Outflow are unitless
-        internal ranking numbers with no stated scale; Confidence is already
-        a plain word (High/Medium/Low-style), so it alone carries the ranking
-        story in simple mode. The default landing tab also follows the mode:
+        internal ranking numbers with no stated scale; Evidence is already in
+        plain words, so it alone carries the ranking story in simple mode. The default landing tab also follows the mode:
         a technical reviewer wants the table first, everyone else wants the
         plain-language Report.
         """
         for row in self.advanced_config_rows:
             self.config_form.setRowVisible(row, enabled)
-        # Rank=0, Metric=1, Score=2, Confidence=3, Outflow=4, Downstream=5.
+        # Rank=0, Metric=1, Score=2, Evidence=3, Outflow=4, Led to=5.
         self.root_cause_table.setColumnHidden(2, not enabled)
         self.root_cause_table.setColumnHidden(4, not enabled)
         self.results_tabs.setCurrentIndex(3 if not enabled else 0)
@@ -261,7 +277,7 @@ class Stage2View(QWidget):
             self.estimate_label.setText("Pick an incident or a range above to see a time estimate.")
             return
 
-        needed = self.lag_spin.value() * 3 + 2
+        needed = engine.samples_for_causality(self.lag_spin.value())
         text = (
             f"{engine.format_duration(engine.estimate_rca_seconds(samples))} "
             f"(~{samples:,} samples)"
@@ -276,29 +292,46 @@ class Stage2View(QWidget):
     def _on_refresh_incidents(self):
         self.refresh_button.setEnabled(False)
         self.status_label.setText("Scanning collected history for incidents …")
-        self.detect_worker = DetectIncidentsWorker()
+        self.detect_worker = DetectIncidentsWorker(self.period_combo.currentData() * 24)
         self.detect_worker.finished_ok.connect(self._on_incidents_found)
         self.detect_worker.failed.connect(self._on_incidents_failed)
-        self.detect_worker.start()
+        launch(self.detect_worker)
+
+    @staticmethod
+    def _describe(incident) -> str:
+        """One line that says when, how long, and what stood out."""
+        what = incident.label if incident.trigger == "event" else "Unusual activity"
+        if incident.peak_metric and incident.peak > 1:
+            name = METRIC_NAMES.get(incident.peak_metric, incident.peak_metric)
+            what += f": {name.lower() if incident.trigger != 'event' else name} " \
+                    f"{incident.peak:.1f}x its limit"
+        return f"{local_time(incident.onset, '%d %b %H:%M')}  ·  {incident.duration_minutes:.0f} min  ·  {what}"
 
     def _on_incidents_found(self, incidents):
+        self._incidents = list(incidents)
+        minor = sum(not incident.notable for incident in self._incidents)
+        self.show_all.setVisible(bool(minor))
+        self.show_all.setText(f"Also show {minor} brief, mild one{'s' if minor != 1 else ''}")
+        self._fill_incidents()
+        self.refresh_button.setEnabled(True)
+
+    def _fill_incidents(self, *_):
+        shown = [i for i in self._incidents if self.show_all.isChecked() or i.notable] \
+            or self._incidents
         self.incident_combo.blockSignals(True)
         self.incident_combo.clear()
-        for incident in incidents:
-            self.incident_combo.addItem(
-                f"{incident.start:%Y-%m-%d %H:%M}  {incident.duration_minutes:.0f}m  "
-                f"[{incident.trigger}]  {incident.label}",
-                incident,
-            )
+        for incident in shown:
+            self.incident_combo.addItem(self._describe(incident), incident)
         self.incident_combo.addItem(CUSTOM_RANGE, None)
         self.incident_combo.blockSignals(False)
         self.incident_combo.setCurrentIndex(0)
         self._on_incident_changed()
+        hidden = len(self._incidents) - len(shown)
         self.status_label.setText(
-            f"{len(incidents)} incident(s) found." if incidents
-            else "No incidents found in the retained history."
+            f"{len(self._incidents)} incident(s) found."
+            + (f" Showing the {len(shown)} that lasted or were large." if hidden else "")
+            if self._incidents else "No incidents found in this period."
         )
-        self.refresh_button.setEnabled(True)
 
     def _on_incidents_failed(self, message):
         self.status_label.setText(f"Incident scan failed: {message}")
@@ -319,13 +352,13 @@ class Stage2View(QWidget):
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.empty.connect(self._on_empty)
-        self.worker.start()
+        launch(self.worker)
 
     def _on_progress(self, pct, message):
         self.progress_bar.setValue(pct)
         self.status_label.setText(message)
 
-    def _set_verdict(self, evidence, root_causes):
+    def _set_verdict(self, evidence, root_causes, programs: str = ""):
         """State the finding once, in words, before any number is shown.
 
         Reads the same `causal_support` the report's evidence section uses, so
@@ -333,7 +366,7 @@ class Stage2View(QWidget):
         here is how they would drift apart.
         """
         support = evidence.get("causal_support")
-        leader = root_causes[0]["metric"] if root_causes else None
+        leader = metric_name(root_causes[0]["metric"]) if root_causes else None
 
         if not root_causes:
             style, text = "verdictUntested", (
@@ -343,9 +376,14 @@ class Stage2View(QWidget):
         elif support == "supported":
             edges = evidence.get("surviving_causal_edges", 0)
             style, text = "verdictSupported", (
-                f"Likely root cause: {leader} — supported by {edges} causal "
-                f"edge(s) that survived multiple-testing correction and the "
-                f"effect-size floor."
+                f"Likely root cause: {leader}. {edges} link{'s' if edges != 1 else ''} between "
+                f"metrics passed testing: it changed first and helped predict what followed. "
+                f"That is evidence, not proof."
+            )
+        elif support == "only one metric was unusual":
+            style, text = "verdictCorrelation", (
+                f"Only {leader} was unusual, so there was no second metric to link it to. "
+                f"The programs below are the best lead."
             )
         elif support == "not tested - window too short":
             needed = evidence.get("samples_needed_for_causality", 0)
@@ -371,6 +409,9 @@ class Stage2View(QWidget):
                 f"cause. The scores below rank severity and timing, nothing more."
             )
 
+        if root_causes and programs:
+            text += f"\nBusiest programs at the time: {programs}."
+
         self.verdict.setObjectName(style)
         self.verdict.setText(text)
         # Description, not name. QAccessibleDisplay returns accessibleName() in
@@ -393,13 +434,16 @@ class Stage2View(QWidget):
         self.state.last_anomaly_times = payload["anomaly_times"]
         self.state.last_report = payload["report"]
         root_causes = payload["root_causes"]
-        self._set_verdict(payload.get("evidence", {}), root_causes)
+        # Most incidents have no causal chain to show. The programs running at
+        # the time are recorded for every one, and used to be four tabs away.
+        self._set_verdict(payload.get("evidence", {}), root_causes,
+                          engine.describe_programs(payload.get("process_attribution") or []))
         # Clear the placeholder's merged cell before rewriting the table, or
         # the first row keeps spanning all six columns.
         self.root_cause_table.clearSpans()
         self.root_cause_table.setRowCount(len(root_causes))
         for row, rc in enumerate(root_causes):
-            values = [str(rc["rank"]), rc["metric"], f"{rc['composite_score']:.4f}", rc["confidence"],
+            values = [str(rc["rank"]), metric_name(rc["metric"]), f"{rc['composite_score']:.2f}", rc["confidence"],
                       f"{rc.get('scores_breakdown', {}).get('causal_outflow', 0):.3f}",
                       ", ".join(rc.get("downstream_effects", [])) or "—"]
             for col, value in enumerate(values):
@@ -409,7 +453,7 @@ class Stage2View(QWidget):
         graph = payload["causal_results"]["causal_graph"]
         self.graph_view.show_figure(draw_causal_graph(graph, root_causes[0]["metric"] if root_causes else ""))
         self.timeline_view.show_figure(build_timeline_figure(payload["incident_scaled"], payload["anomaly_scores"], payload["anomaly_times"]))
-        self.report_text.setPlainText(payload["report"]["md_report"])
+        self.report_text.setMarkdown(payload["report"]["md_report"])
         evidence = payload.get("evidence", {})
         self.status_label.setText(
             f"RCA complete — {evidence.get('surviving_causal_edges', 0)} causal edge(s) "

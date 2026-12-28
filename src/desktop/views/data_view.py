@@ -3,14 +3,16 @@
 import time
 from datetime import datetime
 
+import pandas as pd
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QPushButton,
     QMessageBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from telemetry import config, schedule, store, updates
-from telemetry.analysis import MODELLED_COLUMNS, store_summary
+from desktop.workers import BackgroundCall, launch
+from telemetry import config, schedule, secure_storage, store, updates
+from telemetry.analysis import MODELLED_COLUMNS, latest_sample_ts, local_time, store_summary
 from telemetry.collector import request_stop
 
 from PySide6.QtCore import QThread, Signal
@@ -167,8 +169,26 @@ class DataView(QWidget):
         self.summary_card.setLayout(summary_layout)
         layout.addWidget(self.summary_card)
 
+        # Windows can switch a startup entry off from Task Manager without
+        # telling the app. Collection then ends at the next restart, for good.
+        self.startup_notice = QLabel(
+            "\U0001F534 Recording stops at every restart: LocalRCA is switched off under "
+            "Startup apps in Task Manager."
+        )
+        self.startup_notice.setObjectName("warningBanner")
+        self.startup_notice.setWordWrap(True)
+        self.startup_button = QPushButton("Start with Windows")
+        self.startup_button.setAccessibleName("Turn LocalRCA's Windows startup entry back on")
+        self.startup_button.clicked.connect(self._switch_startup_on)
+        startup_row = QHBoxLayout()
+        startup_row.addWidget(self.startup_notice, stretch=1)
+        startup_row.addWidget(self.startup_button)
+        layout.addLayout(startup_row)
+        self._refresh_startup_notice()
+
         self.store_box = QGroupBox("Collected Store")
         form = QFormLayout()
+        form.setVerticalSpacing(2)          # eleven rows; the default gap overflowed the page
         self.labels = {}
         for key, caption in (
             ("samples", "System samples (every 30s)"),
@@ -181,6 +201,7 @@ class DataView(QWidget):
             ("size", "Size on disk"),
             ("retention", "Kept for"),
             ("path", "Database"),
+            ("protection", "Protection on disk"),
         ):
             self.labels[key] = QLabel("—")
             self.labels[key].setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -206,7 +227,7 @@ class DataView(QWidget):
         # eye reads as the panel sliding under itself. The table still scrolls
         # internally for the full channel list; it simply no longer demands
         # more height than the page can give.
-        self.table.setMinimumHeight(220)
+        self.table.setMinimumHeight(130)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         channel_layout.addWidget(self.table)
         self.channel_box.setLayout(channel_layout)
@@ -232,9 +253,11 @@ class DataView(QWidget):
         self.restart_button.clicked.connect(self._restart_collection)
         self.restart_button.setVisible(False)
         self._last_sample_ts = None
+        #: Said while the age of the newest sample is not known.
+        self._unknown_text = "Reading what has been recorded …"
         self._restart_requested_at: float | None = None
         self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.clicked.connect(self.refresh)
+        self.refresh_button.clicked.connect(self.request_refresh)
         # The only control in this application that can open a socket, so it
         # says so on its face rather than in a settings pane somewhere.
         self.update_button = QPushButton("Check for updates")
@@ -270,15 +293,18 @@ class DataView(QWidget):
         # card and controls stay visible in both modes since they are what
         # this screen does, not detail about how it does it.
         self.set_advanced(bool(state.advanced_mode) if state else False)
-        self.refresh()
+        self._refreshing = None
+        self._next_refresh = 0.0
+        self._refresh_collection_state()
+        self.request_refresh()
         self._timer = QTimer(self)
-        self._timer.timeout.connect(self.refresh)
+        self._timer.timeout.connect(self._on_timer)
         self._timer.start(30_000)
         # Parented to the view so it dies with it; a bare singleShot would
         # call refresh() on a widget that may already have been destroyed.
         self._recheck = QTimer(self)
         self._recheck.setSingleShot(True)
-        self._recheck.timeout.connect(self.refresh)
+        self._recheck.timeout.connect(self.request_refresh)
 
     def set_advanced(self, enabled: bool):
         self.store_box.setVisible(enabled)
@@ -332,7 +358,7 @@ class DataView(QWidget):
         dialog.setAutoReset(False)
         dialog.setValue(0)
 
-        worker = UpdateWorker(tag, __version__, self)
+        worker = UpdateWorker(tag, __version__)
         self._update_worker = worker
         self.install_update_button.setEnabled(False)
         self.update_button.setEnabled(False)
@@ -370,7 +396,7 @@ class DataView(QWidget):
         worker.failed.connect(on_failed)
         worker.ready.connect(on_ready)
         dialog.canceled.connect(worker.cancel)
-        worker.start()
+        launch(worker)
 
     def _check_for_update(self):
         """Ask GitHub whether a newer release exists. Nothing else.
@@ -401,15 +427,28 @@ class DataView(QWidget):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
+                connection.close()
                 self._set_update_text("Update checks stay off.")
                 return
             updates.set_enabled(connection, True)
 
+        connection.close()
         self.update_button.setEnabled(False)
         self._set_update_text("Checking …")
-        status = updates.check(__version__, conn=connection)
-        self.update_button.setEnabled(True)
+        # Off the UI thread: on a blocked network this waits out two timeouts.
+        call = BackgroundCall(lambda: updates.check(__version__, force=True))
+        call.done.connect(self._show_update_status)
+        call.failed.connect(self._show_update_failure)
+        self._checking = launch(call)
 
+    def _show_update_failure(self, reason: str):
+        self.update_button.setEnabled(True)
+        self._set_update_text(f"Could not check: {reason}")
+
+    def _show_update_status(self, status):
+        from version import __version__
+
+        self.update_button.setEnabled(True)
         if not status.checked:
             self._set_update_text(status.reason)
         elif status.available:
@@ -513,13 +552,20 @@ class DataView(QWidget):
         # collector can also simply not be running, and when a rebuild took it
         # away for an hour this line kept promising samples every 30 seconds.
         # The age of the newest sample is the one thing that cannot lie.
+        if self._last_sample_ts is None and not just_toggled:
+            # Not known yet, or not readable. "Collecting" would be a guess.
+            self.restart_button.setVisible(False)
+            self._set_collection_text(self._unknown_text)
+            return
+
         stalled = self.stalled_for_s()
         waiting = (
             self._restart_requested_at is not None
             and time.monotonic() - self._restart_requested_at < RESTART_GRACE_S
         )
         if stalled is None:
-            self._restart_requested_at = None
+            if self._last_sample_ts is not None:
+                self._restart_requested_at = None
             self.restart_button.setVisible(False)
             self._set_collection_text(
                 "Collecting. Resumed under the supervisor." if just_toggled
@@ -588,7 +634,7 @@ class DataView(QWidget):
             self.summary_label.setObjectName("dataSummaryNeutral")
             self.summary_label.setText(
                 "Not collecting yet — the collector starts on its own and "
-                "this fills in within about a day."
+                "this fills in within a few minutes."
             )
             self._repolish(self.summary_label)
             return
@@ -611,7 +657,7 @@ class DataView(QWidget):
             style = "dataSummaryWarn"
             text = (
                 f"\U0001F7E1 Just started — collecting for {span} so far. Keep the "
-                f"app running; training unlocks after about a day of data."
+                f"PC on; training unlocks after about half a day of use."
             )
         elif coverage >= 90 and breaks <= 3:
             style = "dataSummaryGood"
@@ -639,28 +685,90 @@ class DataView(QWidget):
         self.summary_label.setText(text)
         self._repolish(self.summary_label)
 
+    def _refresh_startup_notice(self):
+        off = schedule.startup_switched_off()
+        self.startup_notice.setVisible(off)
+        self.startup_button.setVisible(off)
+
+    def _switch_startup_on(self):
+        if schedule.switch_startup_on():
+            self._refresh_startup_notice()
+        else:
+            self.startup_notice.setText(
+                "Windows did not accept the change. Open Task Manager, choose Startup apps, "
+                "and enable rca-collector there."
+            )
+
+    def _on_timer(self):
+        # The newest sample is looked up every time; its age is what says
+        # collection has stopped, and it is one indexed read. Judging by the
+        # last recount instead would call a healthy collector stopped whenever
+        # the recount is the slower of the two. The full recount can wait.
+        if self._last_sample_ts is not None:
+            try:
+                newest = latest_sample_ts(config.db_path()) if config.db_path().exists() else None
+            except Exception:  # noqa: BLE001 - busy database: keep the last answer
+                newest = None
+            if newest is not None:
+                self._last_sample_ts = pd.to_datetime(newest, unit="s", utc=True)
+        self._refresh_collection_state()
+        self._refresh_stall_summary()
+        self._refresh_startup_notice()
+        if time.monotonic() >= self._next_refresh:
+            self.request_refresh()
+
+    def request_refresh(self, *_):
+        """Read the store off the UI thread, then show it."""
+        if self._refreshing is not None:
+            return
+        self._refresh_started = time.monotonic()
+        call = BackgroundCall(lambda: store_summary())
+        call.done.connect(self._on_refreshed)
+        call.failed.connect(self._on_refresh_failed)
+        self._refreshing = launch(call)
+
+    def _on_refreshed(self, summary: dict):
+        self._show_store(summary)
+        self._refresh_finished()
+
+    def _on_refresh_failed(self, reason: str):
+        self._show_unreadable(reason)
+        self._refresh_finished()
+
+    def _refresh_finished(self):
+        self._refreshing = None
+        took = time.monotonic() - self._refresh_started
+        self._next_refresh = time.monotonic() + 20 * took
+
     def refresh(self):
+        """The same, waiting for the answer."""
         try:
             summary = store_summary()
         except Exception as exc:  # noqa: BLE001 - a locked or busy database must not stop the view
-            # Unknown is not stale: a busy database says nothing about whether
-            # the collector is alive, so no stopped warning on this path.
-            self._last_sample_ts = None
-            self._refresh_collection_state()
-            # This runs on the UI thread every thirty seconds against a
-            # database the collector is writing to. A failure here used to
-            # print a traceback nobody could see and leave the numbers frozen
-            # at their last good values, which reads as "collection stalled".
-            self.labels["path"].setText(f"{config.db_path()} — could not be read: {exc}")
-            # Blank the counters too. Leaving them at their last good values is
-            # the frozen-numbers symptom this exists to remove.
-            for key in ("samples", "proc_samples", "events", "coverage",
-                        "sampling_gaps", "gaps", "span", "size", "retention"):
-                self.labels[key].setText("—")
-            self._refresh_summary(None)
-            return
+            self._show_unreadable(str(exc))
+        else:
+            self._show_store(summary)
 
+    def _show_unreadable(self, reason: str):
+        # Unknown is not stale: a busy database says nothing about whether
+        # the collector is alive, so no stopped warning on this path.
+        self._last_sample_ts = None
+        self._unknown_text = "The recording could not be read just now. Trying again shortly."
+        self._refresh_collection_state()
+        # The collector is writing to this database. A failure here used to
+        # print a traceback nobody could see and leave the numbers frozen
+        # at their last good values, which reads as "collection stalled".
+        self.labels["path"].setText(f"{config.db_path()} — could not be read: {reason}")
+        # Blank the counters too. Leaving them at their last good values is
+        # the frozen-numbers symptom this exists to remove.
+        for key in ("samples", "proc_samples", "events", "coverage",
+                    "sampling_gaps", "gaps", "span", "size", "retention"):
+            self.labels[key].setText("—")
+        self._refresh_summary(None)
+
+    def _show_store(self, summary: dict):
         self._last_sample_ts = summary["last_ts"] if summary["exists"] else None
+        self._unknown_text = "Waiting for the first reading."
         self._refresh_collection_state()
 
         if not summary["exists"]:
@@ -696,10 +804,15 @@ class DataView(QWidget):
             f"foreground app {config.FOREGROUND_APP_RETENTION_DAYS} days"
         )
         self.labels["path"].setText(str(summary["path"]))
+        self.labels["protection"].setText(
+            "Encrypted by Windows (EFS)" if secure_storage.is_encrypted(summary["path"])
+            else "Not encrypted. Other Windows accounts can't open it, but someone with "
+                 "the disk could, unless BitLocker or device encryption is on."
+        )
         if summary["first_ts"] is not None:
             hours = (summary["last_ts"] - summary["first_ts"]).total_seconds() / 3600
             self.labels["span"].setText(
-                f"{summary['first_ts']:%Y-%m-%d %H:%M} UTC  ({hours:.1f} hours ago)"
+                f"{local_time(summary['first_ts'])}  ({describe_age(hours * 3600)} of history)"
             )
 
         latest = summary["latest"]

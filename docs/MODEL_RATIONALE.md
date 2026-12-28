@@ -106,7 +106,10 @@ looks more authoritative than no graph at all.
 
 1. **Stationarity** — ADF test, differencing up to twice. Granger on a
    trending series finds structure that is only the trend.
-2. **FDR correction** — Benjamini-Hochberg across all pairs.
+2. **Multiple-testing correction** — Bonferroni over the lags tried for a
+   pair, because the best of five is kept, then Benjamini-Hochberg FDR across
+   all pairs. Without the first, one window of pure noise in five produced a
+   link; with it, about one in thirty.
 3. **Effect-size floor** — `f / (f + n)`. With enough samples a negligible
    improvement becomes "significant"; the F-statistic gives a bounded,
    explainable measure of how much it actually helps.
@@ -119,7 +122,10 @@ would be lying most of the time.
 
 ## 6. Ranking
 
-Surviving edges form a DAG (cycles broken). Candidates are scored on a
+Links the subsystem map forbids are dropped, then cycles are broken, leaving a
+DAG. Every term below is scaled to 0–1 within the incident. The confidence
+label comes from the strength of a metric's best outgoing link, not from this
+score, which only orders candidates. Candidates are scored on a
 composite:
 
 - **causal outflow** — how many metrics it drives
@@ -154,7 +160,7 @@ candidates fall within a hundredth of each other.
 | Sampling cadence | 30 s | Fine enough to catch a spike, coarse enough to be unnoticeable. 2,880 rows/day. |
 | Window size | 12 (6 min) | Long enough for shape, short enough that real incidents contain one. Adjustable 6–60. |
 | Training stride | 5 | Overlapping windows multiply training data from limited history. |
-| Minimum windows | 250 | Below this the model memorises rather than generalises. Implies ~21 h of clean collection. |
+| Minimum windows | 250 | Below this the model memorises rather than generalises. Implies ~10.5 h of clean collection (1,262 samples). |
 | Epochs | 5 (max 30) | Validation loss flattens early; 5 epochs = 8.5 s, 30 = 24.6 s. Cheap either way. |
 | Staleness ratio | 2.0× | Reconstruction error doubling means "normal" has moved. |
 | Granger max lag | 5 (2–10) | 5 samples = 2.5 min of propagation. Higher lags need proportionally more data. |

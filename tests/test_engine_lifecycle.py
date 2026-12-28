@@ -201,8 +201,10 @@ def test_detector_run_becomes_an_incident_with_correct_bounds(tmp_path, monkeypa
                 if i.trigger == "detector"]
     assert len(detected) == 1
     # Result index starts at window_size-1 = 4, so flag position 10 is row 14.
-    assert detected[0].start == pd.Timestamp(1_800_000_000 + 14 * 30, unit="s", tz="UTC")
-    assert detected[0].end == pd.Timestamp(1_800_000_000 + 19 * 30, unit="s", tz="UTC")
+    # `start` may be earlier: a short incident is analysed with its lead-up.
+    assert detected[0].onset == pd.Timestamp(1_800_000_000 + 14 * 30, unit="s", tz="UTC")
+    assert detected[0].start < detected[0].onset
+    assert detected[0].duration_minutes == pytest.approx(2.5)
     assert detected[0].severity == pytest.approx(1.5)
 
 

@@ -14,6 +14,7 @@ honest state -- no causal edge survived -- rendered as a bright rectangle in a
 dark application and read as a broken chart rather than as a finding.
 """
 
+from datetime import datetime
 from typing import Dict
 
 import networkx as nx
@@ -80,7 +81,7 @@ def draw_causal_graph(G: nx.DiGraph, root_cause_metric: str) -> Figure:
         return "source" if G.in_degree(node) == 0 else "intermediate"
 
     styles = {
-        "root": (ROOT_CAUSE, 320, "Root cause"),
+        "root": (ROOT_CAUSE, 320, "Ranked first"),
         "source": (SOURCE, 200, "Source node"),
         "intermediate": (INTERMEDIATE, 150, "Intermediate"),
     }
@@ -128,7 +129,12 @@ def build_timeline_figure(
         fig.tight_layout()
         return fig
 
+    # In this PC's own time. Matplotlib would otherwise label the axis in UTC,
+    # hours away from the incident list and the clock the user remembers.
+    local = datetime.now().astimezone().tzinfo
     series = incident_scaled.set_index("timestamp")[columns]
+    if getattr(series.index, "tz", None) is not None:
+        series.index = series.index.tz_convert(local).tz_localize(None)
     for column in columns:
         axes.plot(series.index, series[column], linewidth=1.4, label=column)
 
@@ -137,6 +143,9 @@ def build_timeline_figure(
     for column in columns:
         crossed = anomaly_times.get(column)
         if crossed is not None:
+            crossed = pd.Timestamp(crossed)
+            if crossed.tzinfo is not None:
+                crossed = crossed.tz_convert(local).tz_localize(None)
             axes.axvline(crossed, color=ROOT_CAUSE, linestyle="--",
                          linewidth=1.0, alpha=0.75)
 

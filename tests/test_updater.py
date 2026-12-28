@@ -5,7 +5,6 @@ import io
 import subprocess
 import sys
 import zipfile
-from pathlib import Path
 
 import pytest
 
@@ -246,14 +245,15 @@ def test_check_offers_an_update_button_and_a_clickable_link(qtbot, monkeypatch, 
     from telemetry import updates
 
     monkeypatch.setattr(updates, "is_enabled", lambda conn: True)
-    monkeypatch.setattr(updates, "check", lambda v, conn=None: updates.UpdateStatus(
+    monkeypatch.setattr(updates, "check", lambda v, **kw: updates.UpdateStatus(
         checked=True, available=True, latest="v9.9.9", current="1.5.4",
         url="https://github.com/mathuryashash/RCA-Major_project/releases/tag/v9.9.9"))
     view = data_view.DataView(None)
     qtbot.addWidget(view)
     view.show()
     view._check_for_update()
-    assert view.install_update_button.isVisible()
+    assert not view.update_button.isEnabled(), "one check at a time"
+    qtbot.waitUntil(view.install_update_button.isVisible, timeout=5000)
     assert view.install_update_button.text() == "Update to v9.9.9"
     assert 'href="https://github.com/' in view.update_state.text()
     assert view.update_state.openExternalLinks()

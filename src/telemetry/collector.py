@@ -45,11 +45,36 @@ def request_stop() -> None:
 class Collector:
     def __init__(self, conn, capture_messages: bool = False) -> None:
         self.conn, self.capture_messages = conn, capture_messages
-        # swap in use is a gauge, not a counter: it falls as pages are freed.
-        self._tracker = CounterTracker(signed={"swap_used_bytes"})
+        # Gauges, not counters: swap falls as pages are freed, and charge
+        # falls whenever the machine is on battery -- which is the reading.
+        self._tracker = CounterTracker(signed={"swap_used_bytes", "battery_pct_counter"})
         self._processes = ProcessSampler()
         self._readers = [EventLogReader(channel) for channel in config.EVENT_CHANNELS]
         self._last_system_mono = self._last_process_mono = self._last_event_mono = self._last_purge_mono = None
+        self._newest_ts = conn.execute("SELECT MAX(ts) FROM samples").fetchone()[0] or 0
+        self._clock_behind_since: float | None = None
+
+    def clock_is_behind(self, wall_now: float, mono_now: float) -> bool:
+        """Whether the clock reads earlier than samples already stored.
+
+        After a power cut a PC can boot with its clock days in the past until
+        Windows syncs it. Samples taken then would be filed among old ones,
+        inventing readings for a time already recorded. Wait for the sync, but
+        not forever: past the grace period the stored rows are the wrong ones.
+        """
+        if wall_now >= self._newest_ts - config.CLOCK_TOLERANCE_S:
+            self._clock_behind_since = None
+            return False
+        if self._clock_behind_since is None:
+            self._clock_behind_since = mono_now
+            _LOGGER.warning(
+                "Clock is %.0f minutes behind the newest sample; waiting for it to be corrected.",
+                (self._newest_ts - wall_now) / 60,
+            )
+        if mono_now - self._clock_behind_since < config.CLOCK_GRACE_S:
+            return True
+        self._newest_ts = 0
+        return False
 
     @staticmethod
     def should_burst(row: dict) -> bool:
@@ -65,6 +90,7 @@ class Collector:
         elapsed_ms, deltas = self._tracker.tick(raw["counters"], mono_now)
         row = sampler.build_sample_row(raw, elapsed_ms, deltas)
         store.insert_sample(self.conn, int(wall_now), row)
+        self._newest_ts = max(self._newest_ts, int(wall_now))
         return row
 
     def maybe_tick_processes(self, wall_now: float, mono_now: float, row: dict) -> int:
@@ -111,6 +137,8 @@ class Collector:
             raise PermissionError("Telemetry collection requires recorded consent")
         wall_now = time.time() if now is None else now
         mono_now = time.monotonic() if mono_now is None else mono_now
+        if self.clock_is_behind(wall_now, mono_now):
+            return
         row = self.tick_system(wall_now, mono_now)
         self.maybe_tick_processes(wall_now, mono_now, row)
         self.maybe_poll_events(mono_now)

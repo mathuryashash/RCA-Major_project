@@ -18,7 +18,7 @@ import pandas as pd
 import networkx as nx
 from statsmodels.tsa.stattools import grangercausalitytests
 from statsmodels.tsa.stattools import adfuller
-from typing import Dict, List, Tuple, Optional
+from typing import Callable, Dict, List, Tuple, Optional
 import warnings
 
 warnings.filterwarnings("ignore")  # suppress statsmodels verbose output
@@ -54,16 +54,20 @@ class GrangerAnalyzer:
 
     def _make_stationary(self, series: pd.Series) -> pd.Series:
         """
-        Apply first-order differencing until the ADF test does not reject
-        non-stationarity, or give up after 2 rounds.
+        Difference until the ADF test rejects a unit root, at most twice.
+
+        A series that does not vary (or stops varying once differenced) comes
+        back empty: it can neither predict nor be predicted, which is a finding
+        about the data and not a failure of the test.
         """
-        result = series.copy()
+        result = series.dropna()
         for _ in range(2):
-            p_value = adfuller(result.dropna())[1]
-            if p_value < 0.05:
+            if result.nunique() <= 1:
+                return result.iloc[:0]
+            if adfuller(result)[1] < 0.05:
                 break
-            result = result.diff()
-        return result.dropna()
+            result = result.diff().dropna()
+        return result if result.nunique() > 1 else result.iloc[:0]
 
     def run(
         self,
@@ -92,6 +96,15 @@ class GrangerAnalyzer:
         # Pairs that actually reached the F-test -- distinct from the pairs
         # accepted below, so a negative result can say how much was tried.
         self.pairs_compared = 0
+        # Once per metric, not once per pair: the ADF test is most of the cost
+        # and its answer does not depend on what the series is paired with.
+        stationary: Dict[str, pd.Series] = {}
+        for metric in metrics:
+            try:
+                stationary[metric] = self._make_stationary(df[metric])
+            except Exception as exc:  # noqa: BLE001 - e.g. too short for ADF; test the others
+                _LOGGER.warning("Could not prepare %s for causality testing: %s", metric, exc)
+        metrics = [m for m in metrics if len(stationary.get(m, ()))]
 
         for cause in metrics:
             for effect in metrics:
@@ -100,15 +113,15 @@ class GrangerAnalyzer:
 
                 try:
                     # Granger test requires: column-0 = effect, column-1 = cause
-                    cause_series  = self._make_stationary(df[cause])
-                    effect_series = self._make_stationary(df[effect])
+                    cause_series, effect_series = stationary[cause], stationary[effect]
 
                     # Align after differencing may shift indices
                     aligned = pd.concat(
                         [effect_series, cause_series], axis=1, join="inner"
                     ).dropna()
 
-                    if len(aligned) < self.max_lag * 3:
+                    # statsmodels' own floor: anything shorter raises.
+                    if len(aligned) < self.max_lag * 3 + 2:
                         continue  # Not enough data for this lag depth
 
                     gc = grangercausalitytests(
@@ -116,11 +129,14 @@ class GrangerAnalyzer:
                     )
 
                     # Pick the lag with the smallest p-value (F-test)
-                    best_lag, best_p = None, 1.0
-                    for lag, test_dict in gc.items():
-                        p = test_dict[0]["ssr_ftest"][1]
-                        if p < best_p:
-                            best_p, best_lag = p, lag
+                    best_lag, best_p = min(
+                        ((lag, float(test[0]["ssr_ftest"][1])) for lag, test in gc.items()),
+                        key=lambda item: item[1] if item[1] == item[1] else 1.0,    # NaN last
+                    )
+                    # Taking the best of `max_lag` tries is itself multiple
+                    # testing, and the FDR step below only corrects across
+                    # pairs. Bonferroni over the lags pays for the choice.
+                    best_p = min(1.0, best_p * len(gc))
 
                     # A p-value alone is not enough: negligible improvements
                     # become "significant" with long local histories.  Use the
@@ -381,6 +397,13 @@ class RootCauseRanker:
 
         candidates: List[Dict] = []
 
+        # Both are put on a 0-1 scale like every other term. Severity is a
+        # multiple of the metric's own limit with no ceiling, so at 5% weight a
+        # single metric 30x over its limit still pinned the score at 1.0;
+        # PageRank sums to 1 across the graph, so its 30% share shrank as the
+        # graph grew.
+        max_severity = max((anomaly_scores.get(n, 0.0) for n in causal_graph.nodes), default=0.0)
+
         # PageRank on *reversed* graph: high rank = influential source
         reversed_g = causal_graph.reverse()
         try:
@@ -388,6 +411,8 @@ class RootCauseRanker:
         except Exception:
             n = len(causal_graph.nodes)
             pagerank = {node: 1.0 / n for node in causal_graph.nodes}
+
+        top_rank = max(pagerank.values()) or 1.0
 
         # Temporal reference points
         times = [t for t in anomaly_first_seen.values() if t is not None]
@@ -430,7 +455,7 @@ class RootCauseRanker:
                 s["temporal_priority"] = 0.0
 
             # 4. Anomaly severity
-            s["anomaly_severity"] = float(anomaly_scores.get(metric, 0.0))
+            s["anomaly_severity"] = float(anomaly_scores.get(metric, 0.0)) / (max_severity or 1.0)
 
             # 5. Event correlation
             if event_correlations:
@@ -443,11 +468,16 @@ class RootCauseRanker:
 
             # Weighted composite (70%) + PageRank component (30%)
             composite = sum(self.weights[k] * s[k] for k in self.weights)
-            composite = 0.70 * composite + 0.30 * pagerank.get(metric, 0.0)
-            composite = round(min(composite, 1.0), 6)
+            composite = 0.70 * composite + 0.30 * pagerank.get(metric, 0.0) / top_rank
+            composite = round(composite, 6)
 
-            # Determine confidence label
-            confidence = self._confidence_label(composite, has_causal_evidence)
+            # From the evidence, not the score: the score orders candidates
+            # within one incident, and the leader's is high by construction.
+            strongest = max(
+                (d.get("strength", 0.0) for _, _, d in causal_graph.out_edges(metric, data=True)),
+                default=None,
+            )
+            confidence = self._confidence_label(strongest, has_causal_evidence)
 
             # Downstream effects (direct successors in causal graph)
             downstream = list(causal_graph.successors(metric))
@@ -460,6 +490,7 @@ class RootCauseRanker:
                 "composite_score":  composite,
                 "confidence":       confidence,
                 "scores_breakdown": {k: round(v, 4) for k, v in s.items()},
+                "times_over_limit": round(float(anomaly_scores.get(metric, 0.0)), 2),
                 "pagerank":         round(pagerank.get(metric, 0.0), 6),
                 "downstream_effects": downstream,
                 "causal_chain":     causal_chain,
@@ -475,22 +506,20 @@ class RootCauseRanker:
         return candidates
 
     @staticmethod
-    def _confidence_label(score: float, has_causal_evidence: bool = True) -> str:
+    def _confidence_label(strongest_link: Optional[float], has_causal_evidence: bool = True) -> str:
+        """How strong this metric's best outgoing link is (effect size, 0-1)."""
         if not has_causal_evidence:
             # No edge survived, so nothing here was shown to cause anything.
             # Ranking by severity is still useful; calling it "Critical" is a
             # claim the evidence does not support at any score.
             return "Correlation only"
-        if score >= 0.95:
-            return "Critical"
-        elif score >= 0.85:
-            return "High"
-        elif score >= 0.70:
-            return "Medium"
-        elif score >= 0.50:
-            return "Low"
-        else:
-            return "Very Low"
+        if strongest_link is None:
+            return "No outgoing link"
+        if strongest_link >= 0.50:
+            return "Strong link"
+        if strongest_link >= 0.25:
+            return "Moderate link"
+        return "Weak link"
 
     @staticmethod
     def _trace_chain(G: nx.DiGraph, start: str) -> List[str]:
@@ -553,6 +582,7 @@ class CausalInferencePipeline:
         anomaly_first_seen: Dict[str, pd.Timestamp],
         events_df: Optional[pd.DataFrame] = None,
         max_event_lag_hours: float = 24.0,
+        edge_allowed: Optional[Callable[[str, str], bool]] = None,
     ) -> Dict:
         """
         Full pipeline from raw metrics -> ranked root causes.
@@ -566,31 +596,37 @@ class CausalInferencePipeline:
           'root_causes'        : list (sorted by composite_score desc),
         }
         """
-        print(f"[CausalInferencePipeline] Running Granger causality on "
-              f"{len(anomalous_metrics)} anomalous metrics …")
-
         granger_results = self.granger.run(df, anomalous_metrics)
-        print(f"  -> {len(granger_results)} significant causal pairs found.")
 
+        # Drop links the subsystem map forbids *before* breaking cycles. Done
+        # the other way round, a cycle of one plausible and one forbidden link
+        # could lose the plausible one to cycle-breaking and then the forbidden
+        # one to the map, reporting nothing where a valid link had passed.
+        permitted = {
+            pair: info for pair, info in granger_results.items()
+            if edge_allowed is None or edge_allowed(*pair)
+        }
         causal_graph = self.graph_builder.build(
-            granger_results, anomaly_scores, anomaly_first_seen
+            permitted, anomaly_scores, anomaly_first_seen
         )
-        print(f"  -> Causal graph: {len(causal_graph.nodes)} nodes, "
-              f"{len(causal_graph.edges)} edges.")
 
         event_correlations = self.event_corr.correlate(
             anomaly_first_seen, events_df, max_event_lag_hours
         ) if events_df is not None else []
-        print(f"  -> {len(event_correlations)} event correlations found.")
 
         root_causes = self.ranker.rank(
             causal_graph, anomaly_scores, anomaly_first_seen, event_correlations
         )
-        print("  -> Root cause ranking complete.")
+        _LOGGER.info(
+            "Causal analysis: %d metrics, %d links accepted, %d kept by the subsystem map, "
+            "%d after cycle-breaking", len(anomalous_metrics), len(granger_results),
+            len(permitted), causal_graph.number_of_edges(),
+        )
 
         return {
             "granger_results":    granger_results,
             "granger_pairs_compared": getattr(self.granger, "pairs_compared", len(granger_results)),
+            "pairs_pruned_by_topology": len(granger_results) - len(permitted),
             "causal_graph":       causal_graph,
             "event_correlations": event_correlations,
             "root_causes":        root_causes,
