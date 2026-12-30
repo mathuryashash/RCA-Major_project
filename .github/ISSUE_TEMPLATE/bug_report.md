@@ -20,6 +20,11 @@ assignees: ''
 2.
 3.
 
+## Your computer
+
+- LocalRCA version (in the window title):
+- Windows, Linux or macOS, and which version:
+
 ## Diagnostics bundle (please attach)
 
 LocalRCA never sends anything off your machine by itself, so we can't see
@@ -29,7 +34,7 @@ into this issue.
 
 **What the zip contains**
 
-- `system.json`: LocalRCA version, Windows version/edition, Python version
+- `system.json`: LocalRCA version, operating system version, Python version
 - `health.json`: collection health as *counts only*: number of samples and
   events, coverage %, sampling gaps, first/last sample time, database size,
   whether the collector is registered or paused, whether a model file exists
@@ -42,7 +47,7 @@ into this issue.
   or foreground-app history
 - no database file, no trained model, no generated RCA reports
 
-Your Windows username, profile path and computer name are replaced with
+Your username, profile path and computer name are replaced with
 `<user>` / `<computer>` in every file. Log lines can still name a program
 that appeared in an error message, so if that matters to you, open the zip
 and read `logs/` before attaching it (it's plain text).
@@ -53,5 +58,5 @@ and read `logs/` before attaching it (it's plain text).
 
 ## Anything else
 
-<!-- Screenshots, when it started, what changed recently (Windows update,
+<!-- Screenshots, when it started, what changed recently (a system update,
 new hardware, sleep/hibernate), etc. -->

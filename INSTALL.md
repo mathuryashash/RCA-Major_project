@@ -238,15 +238,17 @@ To build the executables yourself:
 | `%LOCALAPPDATA%\RCA\telemetry_model.pt` | The trained model |
 | `%LOCALAPPDATA%\RCA\reports\` | Generated reports |
 | `%LOCALAPPDATA%\RCA\collector.log` | Collector log |
-| `%LOCALAPPDATA%\RCA\desktop.log` | Desktop app log — **send this with a bug report** |
+| `%LOCALAPPDATA%\RCA\desktop.log` | Desktop app log |
 | `%APPDATA%\...\Startup\rca-collector.cmd` | The logon entry |
 
 ## If something goes wrong
 
 `desktop.log` records unhandled errors and names the version that produced
-them. It is the first thing to check, and the most useful thing to attach to
-an issue.
+them. It is the first thing to check. To report a problem, attach the file from
+**Export diagnostics…** in the app instead: it contains the same log with your
+username and computer name replaced.
 
-Nothing in this application makes a network connection. If collection seems
-to have stopped, run `status` — the collector does not survive a crash on its
-own and restarts at the next logon, or when you next open the desktop app.
+The collector never makes a network connection. The app makes one only when you
+press *Check for updates* or *Update*. If collection seems to have stopped, run
+`status`; it is restarted after a crash, at the next logon, and when you next
+open the desktop app.

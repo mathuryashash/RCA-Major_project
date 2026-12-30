@@ -283,8 +283,9 @@ the absence of network code in the collection path.
 One deliberate exception, added in 1.5.0 and stated here rather than buried:
 **the desktop app can check whether a newer release exists.** It is off until
 you turn it on, asks first in plain terms, runs only when you press the button,
-sends no identifier and no telemetry, downloads nothing, and reads exactly one
-number — the newest release tag. Everything else about the promise is
+sends no identifier and no telemetry, and reads exactly one number — the newest
+release tag. If there is one and you press **Update**, the Windows app then
+downloads that release from GitHub. Everything else about the promise is
 unchanged; describing it as "makes no network connections" would no longer be
 true, so it is not described that way.
 
@@ -430,9 +431,17 @@ Stated plainly, because you would be running this on your own machine.
 - **The first half-day is empty.** ~10.5 hours of clean collection are needed before
   training unlocks, and there is no sample dataset to explore meanwhile.
 - **Interface defects are not reachable by the test suite** in the form a user
-  meets them — 130 tests pass with the layout correct and with it visibly
+  meets them — the tests pass with the layout correct and with it visibly
   broken. Layout is verified by rendering the window and looking at it.
 - **Single-machine scope.** Nothing correlates across machines, by design.
+
+---
+
+## Contributing
+
+Trying it on your own computer and reporting where it was wrong helps most: so far
+nearly all testing has been on one machine. [CONTRIBUTING.md](CONTRIBUTING.md) says
+how to do that, and how to set up the code.
 
 ---
 
